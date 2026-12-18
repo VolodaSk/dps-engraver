@@ -29,7 +29,11 @@
     {
       "version": "1.67",
       "status": "stable",
-      "kicad_version": "9.0"
+      "kicad_version": "9.0",
+      "download_sha256": "7f9cbd41f8db23d2996b7c0ac416d0eefb82e9b83130774ca417d9fbf812f368",
+      "download_size": 238602,
+      "install_size": 733656,
+      "download_url": "https://github.com/VolodaSk/dps-engraver/raw/main/releases/DPS_Engraver_1.67.zip"
     }
   ]
 }

@@ -14,7 +14,7 @@ KiCad plugin (PCB Editor, KiCad 9 / 10) for making PCBs at home with a **diode l
 - 7 languages: Slovak, Czech, English, German, Polish, Russian, Hungarian.
 
 ## Installation
-KiCad → **Plugin and Content Manager** → **Install from File…** → choose `DPS_Engraver_<version>.zip` from [Releases](../../releases) (do not unzip).
+KiCad → **Plugin and Content Manager** → **Install from File…** → choose `DPS_Engraver_<version>.zip` from the [releases](releases) folder (do not unzip).
 The icon appears in the PCB Editor's top toolbar. Set your machine address (default IPs are the author's) and work area first.
 
 ## Safety
