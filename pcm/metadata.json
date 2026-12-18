@@ -1,0 +1,35 @@
+{
+  "$schema": "https://go.kicad.org/pcm/schemas/v1",
+  "name": "DPS Engraver",
+  "description": "Make PCBs with a diode laser (GRBL) or CNC engraver (FluidNC) straight from KiCad",
+  "description_full": "PCB Editor plugin for home PCB making. Laser: burns paint around copper (fill or fast isolation lines), outlines, hole marks, edge and corner marks, solder-mask opening. CNC: V-bit isolation milling, hole marks, board outline cut with tabs. Double-sided boards with reference holes and a step-by-step wizard, probe Z and autolevel, direct machine control over Wi-Fi/Telnet or COM port, result preview with time estimate. 7 languages (SK, CS, EN, DE, PL, RU, HU).\n\nThe plugin is free – voluntary donations: https://paypal.me/VZibura83. Bugs and ideas: vladimir.zibura@gmail.com",
+  "identifier": "com.github.volodask.dps-engraver",
+  "type": "plugin",
+  "author": {
+    "name": "Vladimír Zibura",
+    "contact": {
+      "email": "vladimir.zibura@gmail.com"
+    }
+  },
+  "license": "GPL-3.0",
+  "resources": {
+    "homepage": "https://github.com/VolodaSk/dps-engraver",
+    "donate": "https://paypal.me/VZibura83"
+  },
+  "tags": [
+    "pcb",
+    "laser",
+    "cnc",
+    "gcode",
+    "grbl",
+    "fluidnc",
+    "fabrication"
+  ],
+  "versions": [
+    {
+      "version": "1.67",
+      "status": "stable",
+      "kicad_version": "9.0"
+    }
+  ]
+}
