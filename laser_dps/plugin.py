@@ -24,7 +24,7 @@ class LaserDpsPlugin(pcbnew.ActionPlugin):
         open_dialog()
 
 
-def open_dialog(pos=None):
+def open_dialog(pos=None, wiz=-1):
     """Načíta čerstvý kód a otvorí okno (volá aj tlačidlo Reštart v okne)."""
     from . import version, settings, geometry, gcode, grbl, extract, spacemouse, i18n, i18n_ext, ui, tips_tr, tips, sim, wizard, pendant, dialog
     for m in (version, settings, geometry, gcode, grbl, extract, spacemouse, i18n, i18n_ext, ui, tips_tr, tips, sim, wizard, pendant, dialog):
@@ -51,3 +51,8 @@ def open_dialog(pos=None):
     elif pos is not None:
         dlg.SetPosition(pos)
     dlg.Show()
+    if isinstance(wiz, int) and wiz >= 0:            # po reštarte znovu otvor sprievodcu na tom istom kroku
+        def _reopen():
+            dlg.on_wizard()
+            dlg._wiz.go(wiz)
+        wx.CallAfter(_reopen)

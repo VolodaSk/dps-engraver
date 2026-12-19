@@ -925,7 +925,7 @@ class LaserDialog(wx.Dialog):
 
         # hlavné tlačidlá
         # hlavné tlačidlá a rámy v jednej mriežke 4 stĺpce – zarovnané pod sebou
-        r4 = wx.GridSizer(2, 4, 6, 6)
+        r4 = wx.GridSizer(0, 4, 6, 6)
         BW = 140
         self.btn_frame = ui.FlatButton(mp, T("Rám"), ui.ORANGE, size=(BW, 46), bold=True, pt=11, icon="frame")
         self.btn_frame.Bind(wx.EVT_BUTTON, self.on_frame)
@@ -954,6 +954,12 @@ class LaserDialog(wx.Dialog):
                                 "dookola – posuň hotovú DPS tak, aby svetlo sedelo presne na plôške."))
         self.btn_pad.Bind(wx.EVT_BUTTON, lambda e: self.on_frame(e, corner="pad"))
         r4b.Add(self.btn_pad, 0, wx.EXPAND)
+        self.btn_fix = ui.FlatButton(mp, T("Opraviť plôšku"), ui.PURPLE, size=(BW, 36), icon="pad")
+        self.btn_fix.SetToolTip(T("Nástroj „◎ Vybrať plôšku“ → klikni na plôšku (spoj), ktorá sa nevyfrézovala / nevypálila dobre.\n"
+                                "Stroj prejde znova len dráhy okolo nej (s tou istou nulou, zarovnaním a autolevelom).\n"
+                                "Tip: pre CNC najprv pridaj 0,01–0,02 mm do hĺbky frézovania."))
+        self.btn_fix.Bind(wx.EVT_BUTTON, lambda e: self.on_repair())
+        r4b.Add(self.btn_fix, 0, wx.EXPAND)
         mb.Add(r4, 0, wx.ALL, 8)
         self.gauge = wx.Gauge(mp, range=1000, size=(160, 8))
         mb.Add(self.gauge, 0, wx.EXPAND | wx.ALL, 8)
@@ -2036,6 +2042,49 @@ class LaserDialog(wx.Dialog):
             wx.CallAfter(self.log, "Hotovo." if ok else T("Prerušené."))
         self.g.stream(self._zero_prefix() + run, on_done=done)
 
+    def on_repair(self):
+        """Prefrézuje / prepáli len dráhy okolo vybranej plôšky."""
+        self.beam_off()
+        if getattr(self, "_frame_on", False):
+            wx.MessageBox(T("Najprv zastav rám (tlačidlo „■ Zastaviť rám“)."), "DPS Engraver", parent=self)
+            return
+        self.recompute(use_head=self.g.connected)
+        i = self.preview.sel_pad
+        if self.job is None or i is None or i >= len(self.job.pads):
+            wx.MessageBox(T("Najprv vyber plôšku: Nástroj „◎ Vybrať plôšku“ a klikni na ňu v náhľade."),
+                          "DPS Engraver", parent=self)
+            return
+        if not self._idle() or not self._travel_ok():
+            return
+        if self.cnc and not self._z_ok():
+            return
+        es = self.eff()
+        if self.cnc:
+            dist = float(es["cnc_tool_w"]) * (max(1, int(es["cnc_lines"])) + 0.6)
+        else:
+            dist = float(es["compensation"]) + (int(es["iso_lines"]) + 1.5) * float(es["iso_step"])
+        rj = geometry.repair_job(self.job, i, dist)
+        if not rj.outlines:
+            wx.MessageBox(T("Okolo tejto plôšky nie sú žiadne dráhy."), "DPS Engraver", parent=self)
+            return
+        lines = gcode.generate_cnc(rj, es, self.name + " – oprava") if self.cnc else gcode.generate(rj, es, self.name + " – oprava")
+        L = sum(float(np.sum(np.hypot(*np.diff(r, axis=0).T))) for r in rj.outlines)
+        q = (T("Opraviť plôšku?\n\n%d dráh, spolu %.0f mm, hĺbka %s mm.\nNula, Z0, zarovnanie strany B a autolevel ostávajú ako pri Štarte.")
+             % (len(rj.outlines), L, es["cnc_depth"])) if self.cnc else \
+            (T("Prepáliť plôšku?\n\n%d dráh, spolu %.0f mm. Okuliare nasadené?") % (len(rj.outlines), L))
+        if wx.MessageBox(q, "DPS Engraver", wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
+            return
+        run = self._mesh_lines(self._rot(lines))
+        if run is None:
+            return
+        self.log(T("Oprava plôšky – %d dráh, %.0f mm") % (len(rj.outlines), L))
+        self._job_run = True
+
+        def done(ok):
+            self._job_run = False
+            wx.CallAfter(self.log, T("Oprava hotová.") if ok else T("Prerušené."))
+        self.g.stream(self._zero_prefix() + run, on_done=done)
+
     def on_pause(self, _):
         if self.g.paused:
             self.g.resume()
@@ -2176,11 +2225,26 @@ class LaserDialog(wx.Dialog):
         self.preview.stop_spacemouse()
         self.pend.close()
         self.g.disconnect()
+        ws = self._close_wizard()
         self.Destroy()
         from . import plugin
         import importlib
         importlib.reload(plugin)
-        wx.CallAfter(plugin.open_dialog, pos)
+        wx.CallAfter(plugin.open_dialog, pos, ws)
+
+    def _close_wizard(self):
+        """Zavrie okno sprievodcu (inak by po reštarte ostalo visieť odpojené). Vráti jeho krok alebo -1."""
+        w = getattr(self, "_wiz", None)
+        ws = -1
+        try:
+            if w:
+                if w.IsShown():
+                    ws = int(w.i)
+                w.Destroy()
+        except RuntimeError:
+            pass
+        self._wiz = None
+        return ws
 
     def on_timer(self, _):
         self._tick = getattr(self, "_tick", 0) + 1
@@ -2199,8 +2263,11 @@ class LaserDialog(wx.Dialog):
                 pass
         try:
             self.pend.tick()
-        except Exception:
-            pass
+        except Exception as e:
+            msg = "Ovládač: chyba pri odosielaní stavu – %s" % e
+            if msg != getattr(self, "_pend_err", None):     # každú chybu zapíš len raz
+                self._pend_err = msg
+                self.log(msg)
         done, total = self.g.progress
         self.gauge.SetValue(int(1000 * done / total) if total and self.g.running else 0)
         if not self.g.connected and self.btn_conn.GetLabel() != T("Pripojiť"):
@@ -2222,6 +2289,7 @@ class LaserDialog(wx.Dialog):
         self.preview.stop_spacemouse()
         self.pend.close()
         self.g.disconnect()
+        self._close_wizard()
         try:
             self.read_ctrls()
             settings.save(self.s, self.presets)

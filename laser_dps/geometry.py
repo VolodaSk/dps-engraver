@@ -190,6 +190,10 @@ def build_job(board_rings, copper_rings, drills, s, contours=(), pads=()):
 
     job.pads = [[np.asarray(r, float) + sh for r in p if len(r) >= 3] for p in pads]
     mask = bool(s.get("_mask"))
+    if not mask:
+        # aj spoje a plochy medi (ostrovy) – výber pre „Opraviť plôšku“ a „Rám plôšky“;
+        # plôšky súčiastok sú menšie, takže pri kliknutí na plôšku vyhrá plôška
+        job.pads += [[np.asarray(r, float)] for r in copper_rings if len(r) >= 3]
     if mask:
         drills = []                     # maska: otvory sa neoznačujú
         drill_r = 0
@@ -642,3 +646,70 @@ def cut_segments(ring, tabs):
             prev = u
         s += d
     return pts
+
+
+def _dist_to_segs(P, segs):
+    """Najmenšia vzdialenosť bodov P (N, 2) od úsečiek segs (M, 4)."""
+    out = np.full(len(P), np.inf)
+    if not len(segs) or not len(P):
+        return out
+    a, b = segs[:, :2], segs[:, 2:]
+    ab = b - a
+    L2 = np.maximum(np.sum(ab * ab, axis=1), 1e-12)
+    for i in range(0, len(P), 2000):
+        p = P[i:i + 2000][:, None, :]
+        u = np.clip(np.sum((p - a) * ab, axis=2) / L2, 0, 1)
+        d = np.hypot(*(a + ab * u[..., None] - p).transpose(2, 0, 1))
+        out[i:i + 2000] = d.min(axis=1)
+    return out
+
+
+def _densify(r, step):
+    """Doplní body na dlhé úsečky (aby sa dal orezať aj dlhý rovný úsek pri plôške)."""
+    out = [r[:1]]
+    for p0, p1 in zip(r[:-1], r[1:]):
+        n = int(np.ceil(np.hypot(*(p1 - p0)) / step))
+        if n > 1:
+            out.append(p0 + (p1 - p0) * (np.arange(1, n + 1) / n)[:, None])
+        else:
+            out.append(p1[None])
+    return np.vstack(out)
+
+
+def repair_job(job, pad_i, dist):
+    """Úloha len s dráhami (obtiahnutie, linky, ručné čiary) do vzdialenosti dist od vybranej plôšky –
+    na prefrézovanie / prepálenie jedného miesta. Dráhy sa orežú na úseky blízko plôšky."""
+    j = Job()
+    j.bounds, j.step = job.bounds, job.step
+    if pad_i is None or pad_i >= len(job.pads) or not job.pads[pad_i]:
+        return j
+    segs = _edges(job.pads[pad_i])
+    a = np.vstack(job.pads[pad_i])
+    x0, y0 = a.min(axis=0) - dist
+    x1, y1 = a.max(axis=0) + dist
+    paths = [r for g in job.groups for r in g] if job.groups else list(job.outlines) + list(job.contours)
+    paths += list(job.drawn)
+    for r in paths:
+        r = np.asarray(r, float)
+        if len(r) < 2:
+            continue
+        if r[:, 0].max() < x0 or r[:, 0].min() > x1 or r[:, 1].max() < y0 or r[:, 1].min() > y1:
+            continue
+        r = _densify(r, max(0.05, dist / 2.0))
+        near = _dist_to_segs(r, segs) <= dist
+        if not near.any():
+            continue
+        # súvislé úseky blízkych bodov (s jedným bodom navyše na každú stranu, nech sa nič nevynechá)
+        idx = np.flatnonzero(near)
+        runs, s0, prev = [], idx[0], idx[0]
+        for k in idx[1:]:
+            if k != prev + 1:
+                runs.append((s0, prev))
+                s0 = k
+            prev = k
+        runs.append((s0, prev))
+        for s0, s1 in runs:
+            seg = r[max(0, s0 - 1):min(len(r), s1 + 2)]
+            if len(seg) >= 2:
+                j.outlines.append(seg)
+    return j

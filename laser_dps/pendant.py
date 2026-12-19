@@ -17,7 +17,7 @@ Doplnok -> ovládač (riadky, polia oddelené tabulátorom, len ASCII):
   MSG text                                  (okno so správou na ovládači)
   LOG text                                  (posledný riadok logu)
 Ovládač -> doplnok:
-  JOG X 0.100 | JOGSTOP | HOME | UNLOCK | CONNECT | ZERO XY | PROBE | AUTOLEVEL | START | PAUSE
+  JOG X 0.100 | JOGSTOP | HOME | UNLOCK | CONNECT | ZERO XY | PROBE | AUTOLEVEL | FRAME | START | PAUSE
   STOP (okamžite, soft reset) | HOLD (krátky STOP: pauza / pokračovať / odomknúť) | WIZ OPEN|PREV|NEXT|DO
 """
 import socket
@@ -192,7 +192,7 @@ def _do(d, a):
         if not g.connected:
             d.on_connect(None)
         return
-    if c in ("HOME", "JOG", "UNLOCK", "ZERO", "PROBE", "AUTOLEVEL", "START") and not g.connected:
+    if c in ("HOME", "JOG", "UNLOCK", "ZERO", "PROBE", "AUTOLEVEL", "FRAME", "START") and not g.connected:
         d.on_connect(None)
         if not g.connected:
             return
@@ -229,6 +229,15 @@ def _do(d, a):
         d.probe_z()
     elif c == "AUTOLEVEL":
         d.autolevel()
+    elif c == "FRAME":
+        d.log("Ovládač: RÁM")
+        if g.running and not getattr(d, "_frame_on", False):
+            d.pend.message("Stroj prave pracuje - ram nejde.")
+            return
+        was = g.running
+        d.on_frame(None)          # druhe stlacenie = koniec po tomto kole (ako v doplnku)
+        if not was and not g.running and not getattr(d, "_frame_on", False):
+            d.pend.message("Ram sa nespustil - pozri log v doplnku na PC.")
     elif c == "START":
         d.on_start(None)
     elif c == "PAUSE":
