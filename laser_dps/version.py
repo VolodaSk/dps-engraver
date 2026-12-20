@@ -7,7 +7,7 @@
 # ako ju vydala Free Software Foundation. Program je šírený BEZ AKEJKOĽVEK
 # ZÁRUKY. Podrobnosti v súbore LICENSE.
 """Verzia doplnku – zvýš pri každej zmene a zapíš do CHANGELOG.md."""
-__version__ = "1.72"
+__version__ = "1.73"
 
 # odkaz na dobrovoľný príspevok (Ko-fi / PayPal / GitHub Sponsors); prázdny = tlačidlo ukáže poďakovanie
 DONATE_URL = "https://paypal.me/VZibura83"

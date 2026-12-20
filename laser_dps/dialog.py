@@ -1613,6 +1613,16 @@ class LaserDialog(wx.Dialog):
             return p[2]
         return p[2] + self.g.wco[2] if self.g.wco and len(self.g.wco) > 2 else None
 
+    def mpos_xy(self):
+        """Strojová poloha X, Y (pre zapamätanie miesta, kde sa merala Z0)."""
+        p = self.g.pos
+        if len(p) < 2:
+            return None
+        if getattr(self.g, "pos_is_mpos", True):
+            return [float(p[0]), float(p[1])]
+        w = self.g.wco or (0.0, 0.0, 0.0)
+        return [float(p[0]) + w[0], float(p[1]) + w[1]]
+
     def _z_ok(self):
         """CNC: bezpečná výška aj najväčšia hĺbka musia byť v zdvihu Z (MPos -zdvih…0)."""
         wz = self.g.wco[2] if self.g.wco and len(self.g.wco) > 2 else None
@@ -1751,6 +1761,14 @@ class LaserDialog(wx.Dialog):
                              % (mx0, mx1, my0, my1, x0, x1, y0, y1), "DPS Engraver",
                              wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
                 return None
+        ref = self.s.get("al_ref")
+        if ref and len(ref) >= 2:
+            # Z0 bola nameraná v bode ref (aj iným nástrojom) → výšky mapy sa berú voči povrchu v tom bode,
+            # takže po výmene nástroja stačí Sonda Z, autolevel netreba opakovať
+            wco[2] = gcode.mesh_z(m, ref[0], ref[1])
+            rx, ry = ref[0] - wco[0], ref[1] - wco[1]
+            if rx < mx0 - tol or ry < my0 - tol or rx > mx1 + tol or ry > my1 + tol:
+                self.log(T("Autolevel: Z0 bola meraná mimo mapy výšok – presnosť môže byť horšia."))
         out = gcode.apply_mesh(lines, m, wco, float(self.s.get("al_seg", 1.0)))
         self.log(T("Autolevel: Z prepočítané podľa mapy z %s (%d riadkov).") % (m.get("time", "?"), len(out)))
         return out
@@ -1759,6 +1777,7 @@ class LaserDialog(wx.Dialog):
         if not self._idle():
             return
         self.g.send_line("G10 L20 P1 Z0")
+        self.s["al_ref"] = self.mpos_xy()      # Z0 = povrch v tomto mieste (pre autolevel po výmene nástroja)
         self.log(T("Z0 nastavené na aktuálnu výšku nástroja."))
 
     def probe_z(self):
@@ -1806,6 +1825,8 @@ class LaserDialog(wx.Dialog):
         """3. Z0 nastavené – vyjdi 5 mm hore (najviac po hornú polohu stroja)."""
         if not ok:
             return self._probe_fail()
+
+        self.s["al_ref"] = self.mpos_xy()      # tu je Z0 = povrch medi; mapa výšok sa k nemu prepočíta
 
         def go():
             c = self.mpos_z()

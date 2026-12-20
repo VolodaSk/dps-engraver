@@ -27,13 +27,22 @@
   ],
   "versions": [
     {
+      "version": "1.73",
+      "status": "stable",
+      "kicad_version": "9.0",
+      "download_sha256": "2414de53696d5330f0c3bc1e111eb4f448ab29878cbee4048b3cb913972deacd",
+      "download_size": 238397,
+      "install_size": 746572,
+      "download_url": "https://github.com/VolodaSk/dps-engraver/releases/download/v1.73/DPS_Engraver_1.73.zip"
+    },
+    {
       "version": "1.72",
       "status": "stable",
       "kicad_version": "9.0",
       "download_sha256": "c29862ebc9e14a767009a337cd21ebfb79b111cc98d6b00dfa9cf7539b46852b",
       "download_size": 242241,
       "install_size": 745406,
-      "download_url": "https://github.com/VolodaSk/dps-engraver/raw/main/releases/DPS_Engraver_1.72.zip"
+      "download_url": "https://github.com/VolodaSk/dps-engraver/releases/download/v1.72/DPS_Engraver_1.72.zip"
     },
     {
       "version": "1.67",
