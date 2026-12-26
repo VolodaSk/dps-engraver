@@ -85,7 +85,13 @@ TIPS = {
     "al_depth": "Jak nejníž pod Z0 smí sonda sjet. Když se nedotkne, měření skončí chybou.",
     "reg_on": "Oboustranná deska: 2 referenční díry mimo desku (vlevo dole a vpravo nahoře). Strana B se podle nich zarovná.",
     "reg_gap": "Jak daleko od rohů desky budou referenční díry (musí být na polotovaru).",
-    "reg_depth": "Hloubka vrtání referenčních děr – skrz desku (1,5 mm) a kousek do podložky.",
+    "reg_depth": "Hloubka vrtání referenčních děr i děr pro součástky – skrz desku (1,5 mm) a kousek do podložky.",
+    'face_alu': 'Zapnuto = hliníkový stůl: Mapa stolu sondou a frézuje se jen tam, kde je ještě materiál. Vypnuto = obětní podložka (MDF, PVC): bez mapy, celá plocha do zadané hloubky. Přepnutí nastaví doporučené hodnoty.',
+    'face_step': 'Vzdálenost sousedních drah v % průměru frézy (40 % = krok 1,27 mm u Ø3,175). Menší = hladší povrch, delší čas.',
+    'face_doc': 'Hloubka jedné vrstvy. Hliník 0,03–0,05 mm (slabý stroj), MDF/PVC 0,2–0,3 mm.',
+    'face_total': 'Kolik se celkem odebere. Hliník: 0 = z mapy stolu (rozdíl výšek + 0,02 mm). Podložka: např. 0,5 mm (víc, když je křivá).',
+    "drill_groups": "Díry se vrtají po skupinách podle průměru – průvodce před každým dalším průměrem vyzve k výměně vrtáku a nové sondě Z. Vypnuto = všechny díry jedním vrtákem.",
+    "file_run": "Start nahraje úlohu do stroje (FluidNC přes WiFi: SD karta, jinak vnitřní paměť) a spustí ji tam – výpadek spojení s PC frézování nezastaví. Když to stroj neumí nebo se soubor nevejde, posílá se po řádcích jako dřív.",
 }
 
 

@@ -420,20 +420,76 @@ def rotate_xy(lines, ang):
     return out
 
 
-def reg_drill(reg, s, depth):
-    """Vŕtanie referenčných dier na strane F (po 0,5 mm s vyťahovaním)."""
+def _peck(points, s, depth):
+    """Vŕtanie bodov po 0,5 mm s vyťahovaním (vreteno už beží). Po vytiahnutí sa rýchlo vráti
+    0,1 mm nad dno a ďalej ide posuvom."""
     zs = _f(s["cnc_safe_z"])
     P = _f(s["cnc_plunge"])
-    g = ["G21 G90", "G0 Z%s" % zs, "M3 S%d" % int(s["cnc_rpm"]), "G4 P%s" % _f(s["cnc_dwell"])]
-    for x, y in (reg["a"], reg["b"]):
+    g = []
+    for x, y in points:
         g.append("G0 X%s Y%s" % (_f(x), _f(y)))
         z = 0.0
         while z > -depth + 1e-6:
-            z = max(-depth, z - 0.5)
-            g += ["G1 Z%s F%s" % (_f(z), P), "G0 Z0.3"]
+            nz = max(-depth, z - 0.5)
+            if z < 0:
+                g.append("G0 Z%s" % _f(z + 0.1))
+            g += ["G1 Z%s F%s" % (_f(nz), P), "G0 Z0.3"]
+            z = nz
         g.append("G0 Z%s" % zs)
+    return g
+
+
+def nn_order(points, start=(0.0, 0.0)):
+    """Poradie bodov najbližším susedom (kratšie presuny pri vŕtaní)."""
+    rest = [tuple(p) for p in points]
+    out = []
+    cx, cy = start
+    while rest:
+        k = min(range(len(rest)), key=lambda i: (rest[i][0] - cx) ** 2 + (rest[i][1] - cy) ** 2)
+        cx, cy = rest.pop(k)
+        out.append((cx, cy))
+    return out
+
+
+def drill_job(points, s, depth):
+    """Vŕtanie bodov skrz (hĺbka depth pod Z0) po 0,5 mm s vyťahovaním, vreteno zap/vyp."""
+    zs = _f(s["cnc_safe_z"])
+    g = ["G21 G90", "G0 Z%s" % zs, "M3 S%d" % int(s["cnc_rpm"]), "G4 P%s" % _f(s["cnc_dwell"])]
+    g += _peck(nn_order(points), s, depth)
     g += ["M5", "G0 X0 Y0"]
     return g
+
+
+def reg_drill(reg, s, depth):
+    """Vŕtanie referenčných dier na strane F (po 0,5 mm s vyťahovaním)."""
+    return drill_job((reg["a"], reg["b"]), s, depth)
+
+
+def free_point(x, y, holes, margin=0.5, bounds=None, maxr=3.0, step=0.25):
+    """Bod sondy mimo dier: (x, y), alebo najbližší voľný bod do maxr mm, alebo None.
+    holes = [(x, y, polomer)], bounds = (x0, y0, x1, y1) – bod nesmie ísť mimo dosky."""
+    def clear(px, py):
+        for hx, hy, hr in holes:
+            if (px - hx) ** 2 + (py - hy) ** 2 <= (hr + margin) ** 2:
+                return False
+        return True
+
+    def ok(px, py):                       # posunutý bod musí ostať na doske
+        if bounds and not (bounds[0] <= px <= bounds[2] and bounds[1] <= py <= bounds[3]):
+            return False
+        return clear(px, py)
+    if clear(x, y):
+        return x, y
+    r = step
+    while r <= maxr + 1e-9:
+        n = max(8, int(2 * _m.pi * r / step))
+        for k in range(n):
+            a = 2 * _m.pi * k / n
+            px, py = x + r * _m.cos(a), y + r * _m.sin(a)
+            if ok(px, py):
+                return px, py
+        r += step
+    return None
 
 
 def board_cut(job, s):
@@ -471,3 +527,97 @@ def board_cut(job, s):
                 out.append("G1 X%s Y%s F%s" % (_f(p[0]), _f(p[1]), F))
         out.append("G0 Z%s" % zs)
     return out
+
+
+# ================= Zarovnanie pracovného stola (frézovanie roviny) =================
+FACE_ALU = {"face_tool": 3.175, "face_step": 40.0, "face_feed": 150.0, "face_plunge": 20.0,
+            "face_doc": 0.05, "face_total": 0.0, "face_rpm": 12000}
+FACE_MDF = {"face_tool": 3.175, "face_step": 50.0, "face_feed": 600.0, "face_plunge": 100.0,
+            "face_doc": 0.3, "face_total": 0.5, "face_rpm": 12000}
+
+
+def mesh_z_vec(mesh, mx, my):
+    """mesh_z pre pole X (numpy) a jedno Y – rovnaká bilineárna interpolácia, okraj = posledná hodnota."""
+    nx, ny = mesh["nx"], mesh["ny"]
+    z = np.asarray(mesh["z"], dtype=float).reshape(ny, nx)
+    mx = np.asarray(mx, dtype=float)
+    fx = np.zeros_like(mx) if nx < 2 else np.clip((mx - mesh["x0"]) / mesh["dx"], 0.0, nx - 1.0)
+    fy = 0.0 if ny < 2 else min(max((my - mesh["y0"]) / mesh["dy"], 0.0), ny - 1.0)
+    i = np.minimum(fx.astype(int), max(0, nx - 2))
+    j = min(int(fy), max(0, ny - 2))
+    tx = fx - i if nx >= 2 else np.zeros_like(mx)
+    ty = fy - j if ny >= 2 else 0.0
+    i1 = np.minimum(i + 1, nx - 1)
+    j1 = min(j + 1, ny - 1)
+    return (z[j, i] * (1 - tx) * (1 - ty) + z[j, i1] * tx * (1 - ty) +
+            z[j1, i] * (1 - tx) * ty + z[j1, i1] * tx * ty)
+
+
+def face_levels(top, bottom, doc):
+    """Hĺbky vrstiev od top nadol po krokoch doc, posledná presne bottom."""
+    doc = max(0.005, float(doc))
+    out, z = [], top
+    while z - doc > bottom + 1e-6:
+        z -= doc
+        out.append(round(z, 4))
+    out.append(round(bottom, 4))
+    return out
+
+
+def face_job(area, s, top, bottom, surf=None, sample=1.0):
+    """Frézovanie roviny stola: riadky v X (cikcak), vrstvy po face_doc od top po bottom.
+    area = (x0, y0, šírka, výška) – dráha stredu frézy v pracovných súradniciach.
+    surf(xs, y) → výšky povrchu voči Z0 (numpy); s ním sa reže len tam, kde je ešte materiál."""
+    x0, y0, w, h = [float(v) for v in area]
+    x1, y1 = x0 + w, y0 + h
+    d = float(s["face_tool"])
+    r = d / 2.0
+    step = max(0.05, d * float(s["face_step"]) / 100.0)
+    F, P = _f(s["face_feed"]), _f(s["face_plunge"])
+    zs = top + max(1.0, float(s["cnc_safe_z"]))
+    lift = top + 0.5
+    ys = []
+    y = y0
+    while y < y1 - 1e-6:
+        ys.append(y)
+        y += step
+    ys.append(y1)
+    xs = np.arange(x0, x1 + sample * 0.5, sample)
+    if xs[-1] < x1:
+        xs = np.append(xs, x1)
+    g = ["G21 G90 G94", "G0 Z%s" % _f(zs), "M3 S%d" % int(s["face_rpm"]), "G4 P%s" % _f(s["cnc_dwell"])]
+    levels = face_levels(top, bottom, s["face_doc"])
+    for li, zl in enumerate(levels):
+        g.append("; vrstva %d/%d Z%s" % (li + 1, len(levels), _f(zl)))
+        for ri, yy in enumerate(ys):
+            if surf is None:
+                ivs = [(x0, x1)]
+            else:
+                hz = np.maximum.reduce([surf(xs, yy + dy) for dy in (-r, 0.0, r)])
+                mask = hz > zl + 0.002
+                ivs = []
+                k = 0
+                n = len(xs)
+                while k < n:
+                    if mask[k]:
+                        a = k
+                        while k < n and mask[k]:
+                            k += 1
+                        ivs.append((max(x0, xs[a] - r - sample), min(x1, xs[k - 1] + r + sample)))
+                    k += 1
+                merged = []
+                for a, b in ivs:
+                    if merged and a <= merged[-1][1] + d:
+                        merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+                    else:
+                        merged.append((a, b))
+                ivs = merged
+            if ri % 2:
+                ivs = [(b, a) for a, b in reversed(ivs)]
+            for a, b in ivs:
+                g += ["G0 Z%s" % _f(lift), "G0 X%s Y%s" % (_f(a), _f(yy)),
+                      "G1 Z%s F%s" % (_f(zl), P), "G1 X%s F%s" % (_f(b), F)]
+        g.append("G0 Z%s" % _f(lift))
+    g += ["G0 Z%s" % _f(zs), "M5", "G0 X0 Y0"]
+    return g
+

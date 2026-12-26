@@ -22,9 +22,9 @@ DEFAULTS = {
     "travel_x": 200.0,      # mm – dráha stroja GRBL $130 (po $H je MPos -dráha..0)
     "travel_y": 200.0,      # mm – GRBL $131
     "travel_z": 10.0,       # mm – zdvih Z (FluidNC /axes/z/max_travel_mm; Z hore = MPos 0, dole -zdvih)
-    "port": "192.168.0.111:23",   # ako „gravirka“ v LightBurne (TCP); alebo COM port
+    "port": "",                 # adresa stroja (IP:port alebo COM) – prázdne = pri štarte ponúkne hľadanie v sieti
     "baud": 115200,
-    "pendant": "192.168.0.12:8023",   # ručný ovládač CNC Pendant (IP:port), prázdne = vypnuté
+    "pendant": "",   # ručný ovládač CNC Pendant (IP:port), prázdne = vypnuté
     # umiestnenie
     "offset_x": 5.0,
     "offset_y": 5.0,
@@ -67,6 +67,7 @@ DEFAULTS = {
     # rám
     "frame_power": 1.0,    # % – slabý lúč na zameranie (0 = len posun bez lasera)
     "frame_loop": True,    # rám sa opakuje dookola, kým ho nevypneš
+    "file_run": True,      # úlohu nahrať do stroja (FluidNC SD / pamäť) a spustiť tam, ak sa dá
     "fire_power": 1.0,     # % – ručne zapnutý lúč (ostrenie)
     "lang": "sk",          # jazyk rozhrania: sk en de cs pl ru hu
     "frame_speed": 3000.0,
@@ -109,11 +110,20 @@ DEFAULTS = {
     "al_depth": 1.5,           # mm – najďalej pod Z0 (inak chyba sondy)
     "al_seg": 1.0,             # mm – dĺžka úsečiek pri prepočte Z
     "al_mesh": None,
+    "last_zero": {},          # {stroj: {x, y, z, ang, time, name, layer}} – nula vo strojových súradniciach pri poslednom Štarte
     "cnc_init": 0,
     # oboustranná DPS – 2 referenčné diery mimo dosky, zarovnanie strany B podľa nich
     "reg_on": False,
     "reg_gap": 3.0,            # mm – diery tak ďaleko od rohov dosky (vľavo dole, vpravo hore)
-    "reg_depth": 1.8,          # mm – hĺbka vŕtania (doska 1,5 mm + rezerva)
+    "reg_depth": 1.8,          # mm – hĺbka vŕtania ref. dier aj dier súčiastok (doska 1,5 mm + rezerva)
+    "drill_groups": False,     # vŕtať diery po priemeroch s výmenou vrtáku (inak jeden vrták na všetky)
+    "cnc_plan": None,
+    # zarovnanie pracovného stola (frézovanie roviny); plocha = dráha stredu frézy od pracovnej nuly
+    "face_alu": True,          # True = hliníkový stôl (mapa sondou, reže len kde je materiál), False = obetná podložka
+    "face_x": 0.0, "face_y": 0.0, "face_w": 120.0, "face_h": 100.0,
+    "face_tool": 3.175, "face_step": 40.0, "face_feed": 150.0, "face_plunge": 20.0,
+    "face_doc": 0.05, "face_total": 0.0, "face_rpm": 12000, "face_grid": 20.0,
+    "face_map": None,          # mapa stola (strojové súradnice, formát ako al_mesh)          # plán sprievodcu: [[id kroku, zapnutý], ...]; None = východzí plán
     "reg_data": None,          # {"a": [x, y], "b": [x, y], "bounds": [...]} – strana F
     "reg_align": None,         # {"m1", "m2", "ang", "t", "err"} – strana B (strojové súradnice)             # verzia jednorazového nastavenia štartovacích hodnôt CNC           # {"nx","ny","x0","y0","dx","dy","z":[...] } strojové súradnice        # mm – hrúbka sondy (0 = krokosvorka na fréze, kontakt priamo na meď)
 }
@@ -124,7 +134,7 @@ MACHINE_KEYS = ("port", "area_x", "area_y", "travel_x", "travel_y", "max_rate", 
 MACHINE_DEFAULTS = {
     "laser": {k: DEFAULTS[k] for k in MACHINE_KEYS},
     # CNC: FluidNC v4.1.1, IP 192.168.0.91 (Telnet 23), zdvih X 240 / Y 170, T8/8 400 krokov/mm
-    "cnc": {"port": "192.168.0.91:23", "area_x": 240.0, "area_y": 170.0, "travel_x": 240.0, "travel_y": 170.0, "travel_z": 10.0,
+    "cnc": {"port": "", "area_x": 240.0, "area_y": 170.0, "travel_x": 240.0, "travel_y": 170.0, "travel_z": 10.0,
             "max_rate": 1000.0, "accel": 100.0, "s_max": 12000, "frame_speed": 1000.0},
 }
 

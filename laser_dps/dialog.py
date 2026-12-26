@@ -12,7 +12,9 @@ import math
 
 import numpy as np
 import os
+import threading
 import time
+import types
 import wx
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
@@ -78,6 +80,7 @@ FIELDS = [
     ("frame_power", T("Výkon rámu %"), float, 0, 5, 0.5),
     ("frame_speed", T("Rýchlosť rámu"), float, 100, 20000, 100),
     ("frame_loop", T("Rám opakovať dookola"), bool),
+    ("file_run", T("Spúšťať úlohu zo stroja (SD / pamäť)"), bool),
     (T("CNC gravírka – izolácia"), None),
     ("cnc_tool_w", T("Šírka drážky mm"), float, 0.02, 3, 0.01),
     ("cnc_lines", T("Počet drážok"), int, 1, 20, 1),
@@ -104,7 +107,8 @@ FIELDS = [
     ("travel_z", T("Zdvih Z stroja mm"), float, 1, 300, 0.5),
     ("reg_on", T("Obojstranná – referenčné diery"), bool),
     ("reg_gap", T("Ref. diery – odstup od rohov mm"), float, 1, 30, 0.5),
-    ("reg_depth", T("Ref. diery – hĺbka vŕtania mm"), float, 0.5, 5, 0.1),
+    ("reg_depth", T("Vŕtanie dier – hĺbka (skrz) mm"), float, 0.5, 5, 0.1),
+    ("drill_groups", T("Vŕtať po priemeroch (výmena vrtáku)"), bool),
     ("al_use", T("Autolevel – použiť mesh pri štarte"), bool),
     ("al_nx", T("Mesh – bodov X"), int, 1, 40, 1),
     ("al_ny", T("Mesh – bodov Y"), int, 1, 40, 1),
@@ -112,11 +116,72 @@ FIELDS = [
     ("al_clear", T("Mesh – výška presunu mm"), float, 0.3, 5, 0.1),
     ("al_feed", T("Mesh – rýchlosť sondy mm/min"), float, 5, 300, 5),
     ("al_depth", T("Mesh – max hĺbka pod Z0 mm"), float, 0.3, 5, 0.1),
+    (T("Zarovnanie pracovného stola"), None),
+    ("face_alu", T("Hliníkový stôl (mapa sondou)"), bool),
+    ("face_x", T("Plocha – X od nuly mm"), float, -500, 500, 1),
+    ("face_y", T("Plocha – Y od nuly mm"), float, -500, 500, 1),
+    ("face_w", T("Plocha – šírka mm"), float, 5, 600, 1),
+    ("face_h", T("Plocha – výška mm"), float, 5, 600, 1),
+    ("face_tool", T("Fréza – priemer mm"), float, 0.5, 12, 0.05),
+    ("face_step", T("Krok drah – % priemeru"), float, 10, 90, 5),
+    ("face_feed", T("Stôl – posuv mm/min"), float, 10, 3000, 10),
+    ("face_plunge", T("Stôl – zanorenie mm/min"), float, 2, 500, 1),
+    ("face_doc", T("Stôl – hĺbka vrstvy mm"), float, 0.01, 2, 0.01),
+    ("face_total", T("Stôl – celková hĺbka mm (0 = z mapy)"), float, 0, 5, 0.01),
+    ("face_rpm", T("Stôl – otáčky"), int, 1000, 30000, 500),
+    ("face_grid", T("Mapa stola – rozostup bodov mm"), float, 5, 100, 1),
 ]
 
 LASER_ONLY = ("fill", "power", "speed", "line_step", "iso_mode", "iso_lines", "iso_step", "passes", "overscan",
               "bidirectional", "outline", "outline_power", "outline_speed", "outline_passes", "edge_power",
               "edge_speed", "edge_passes", "compensation", "drill_mark", "frame_power", "frame_loop", "s_max")
+
+
+class JobBar(wx.Panel):
+    """Veľký ukazovateľ priebehu úlohy: pruh, percentá, uplynulý čas a odhad do konca."""
+
+    def __init__(self, parent):
+        super().__init__(parent, size=(-1, 30), style=wx.BORDER_NONE)
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.SetMinSize((-1, 30))
+        self.frac = 0.0
+        self.text = ""
+        self.paused = False
+        self.active = False
+        self.Bind(wx.EVT_PAINT, self._paint)
+        self.Bind(wx.EVT_SIZE, lambda e: (self.Refresh(), e.Skip()))
+
+    def update(self, frac, text, active, paused):
+        frac = max(0.0, min(1.0, frac))
+        if (abs(frac - self.frac) > 1e-4 or text != self.text or active != self.active or paused != self.paused):
+            self.frac, self.text, self.active, self.paused = frac, text, active, paused
+            self.Refresh()
+
+    def _paint(self, _e):
+        dc = wx.AutoBufferedPaintDC(self)
+        w, h = self.GetClientSize()
+        dc.SetBackground(wx.Brush(ui.CARD))
+        dc.Clear()
+        dc.SetPen(wx.Pen(wx.Colour(190, 196, 206), 1))
+        dc.SetBrush(wx.Brush(wx.Colour(232, 235, 240)))
+        dc.DrawRoundedRectangle(0, 0, w, h, 6)
+        if self.active and self.frac > 0:
+            dc.SetPen(wx.TRANSPARENT_PEN)
+            dc.SetBrush(wx.Brush(ui.ORANGE if self.paused else ui.GREEN))
+            dc.DrawRoundedRectangle(1, 1, max(8, int((w - 2) * self.frac)), h - 2, 5)
+        if self.text:
+            f = self.GetFont()
+            f.SetWeight(wx.FONTWEIGHT_BOLD)
+            f.SetPointSize(max(9, f.GetPointSize() + 1))
+            dc.SetFont(f)
+            tw, th = dc.GetTextExtent(self.text)
+            dc.SetTextForeground(ui.TEXT)
+            dc.DrawText(self.text, max(4, (w - tw) // 2), (h - th) // 2)
+
+
+def _hms(sec):
+    sec = max(0, int(round(sec)))
+    return "%d:%02d:%02d" % (sec // 3600, sec // 60 % 60, sec % 60) if sec >= 3600 else "%d:%02d" % (sec // 60, sec % 60)
 
 
 def _tab_pts(ring, tabs):
@@ -144,6 +209,7 @@ class Preview(wx.Panel):
         self.passes = (1, 1, False, 1)   # (výplň, obtiahnutie, úsporný režim, okraj) – len na zobrazenie
         self.holes = False          # CNC: kresliť značky dier
         self.mesh_fn = None         # funkcia → body meshu [(x, y, dz)]
+        self.mesh_info_fn = None    # funkcia → (stará mapa?, popis) pre náhľad
         self.done_path = []         # CNC: už vyfrézované dráhy [[(x, y), ...], ...] (pracovné súradnice)
         self.done_w = 0.13          # mm – šírka drážky na kreslenie
         self.cnc_info = ""
@@ -509,14 +575,23 @@ class Preview(wx.Panel):
                 dc.SetBrush(wx.TRANSPARENT_BRUSH)
                 for mx, my in c["tabs"]:
                     dc.DrawCircle(P(mx, my), 5)
-            # CNC: značky dier – červené krížiky
+            # CNC: všetky diery – kruh v skutočnom priemere + krížik v strede
             if getattr(self, "holes", False) and j.holes:
-                dc.SetPen(wx.Pen(wx.Colour(255, 70, 70), 2))
-                for hx, hy, _d in j.holes:
-                    if vx0 <= hx <= vx1 and vy0 <= hy <= vy1:
+                dc.SetBrush(wx.Brush(wx.Colour(30, 30, 34)))
+                for hx, hy, d_ in j.holes:
+                    if vx0 - d_ <= hx <= vx1 + d_ and vy0 - d_ <= hy <= vy1 + d_:
                         q = P(hx, hy)
-                        dc.DrawLine(q + wx.Point(-4, 0), q + wx.Point(5, 0))
-                        dc.DrawLine(q + wx.Point(0, -4), q + wx.Point(0, 5))
+                        dc.SetPen(wx.Pen(wx.Colour(0, 200, 255), 1))
+                        dc.DrawCircle(q, max(2, int(d_ / 2.0 * k + 0.5)))
+                        dc.SetPen(wx.Pen(wx.Colour(255, 70, 70), 1))
+                        dc.DrawLine(q + wx.Point(-3, 0), q + wx.Point(4, 0))
+                        dc.DrawLine(q + wx.Point(0, -3), q + wx.Point(0, 4))
+            # CNC: referenčné diery strany F (vŕtajú sa ako prvé) – červené krúžky
+            if getattr(j, "reg", None):
+                dc.SetPen(wx.Pen(wx.Colour(255, 70, 70), 2))
+                dc.SetBrush(wx.TRANSPARENT_BRUSH)
+                for hx, hy in j.reg:
+                    dc.DrawCircle(P(hx, hy), 6)
         if j and self.done_path:
             # vyfrézované – žltozelená stopa v šírke drážky
             dc.SetPen(wx.Pen(wx.Colour(170, 255, 60), max(2, int(self.done_w * k + 0.5))))
@@ -528,17 +603,24 @@ class Preview(wx.Panel):
                     dc.DrawLines([P(x_, y_) for x_, y_ in path])
         mp_ = self.mesh_fn() if self.mesh_fn else []
         if mp_:
+            stale, mlabel = self.mesh_info_fn() if self.mesh_info_fn else (False, "")
             dzs = [p[2] for p in mp_]
             lo, hi = min(dzs), max(dzs)
-            dc.SetTextForeground(wx.Colour(220, 255, 220))
+            dc.SetTextForeground(wx.Colour(150, 150, 150) if stale else wx.Colour(220, 255, 220))
             for x_, y_, dz in mp_:
                 f = 0.5 if hi - lo < 1e-6 else (dz - lo) / (hi - lo)
-                dc.SetBrush(wx.Brush(wx.Colour(int(60 + 195 * f), int(200 - 80 * f), int(255 - 200 * f))))
+                if stale:                        # mapa z inej dosky – sivo
+                    dc.SetBrush(wx.Brush(wx.Colour(110, 110, 110)))
+                else:
+                    dc.SetBrush(wx.Brush(wx.Colour(int(60 + 195 * f), int(200 - 80 * f), int(255 - 200 * f))))
                 dc.SetPen(wx.Pen(wx.Colour(20, 20, 20), 1))
                 q = P(x_, y_)
                 dc.DrawCircle(q, 4)
                 if k > 6:
                     dc.DrawText("%+.2f" % dz, q + wx.Point(5, -6))
+            if mlabel:
+                dc.SetTextForeground(wx.Colour(255, 170, 60) if stale else wx.Colour(150, 230, 150))
+                dc.DrawText(mlabel, wx.Point(6, 24))
         if self.pos:
             dc.SetPen(wx.Pen(wx.Colour(255, 60, 60), 2))
             c = P(self.pos[0], self.pos[1])
@@ -597,9 +679,11 @@ class LaserDialog(wx.Dialog):
         self.lines = []
         self.g = grbl_mod.Grbl(on_log=lambda t: wx.CallAfter(self.log, t),
                                on_status=lambda st: wx.CallAfter(self.on_status))
+        self.g.on_adopt = self._on_adopt
         self.ctrls = {}
         self._build()
         self.load_ctrls()
+        self._show_zero()
         self.Bind(wx.EVT_CLOSE, self.on_close)
         self.timer = wx.Timer(self)
         self.Bind(wx.EVT_TIMER, self.on_timer, self.timer)
@@ -731,6 +815,28 @@ class LaserDialog(wx.Dialog):
             else:
                 c.Bind(wx.EVT_SPINCTRLDOUBLE, self.on_ctrl)
                 c.Bind(wx.EVT_TEXT, self.on_ctrl)
+        # CNC: zarovnanie stola – tlačidlá hneď pod jeho nastaveniami
+        fr = wx.BoxSizer(wx.HORIZONTAL)
+        for lab, fn, col, tip in ((T("Mapa stola"), self.table_map, ui.BLUE,
+                                   T("Sonda zmeria výšky hliníkového stola na ploche (krokosvorka na frézu, druhý vodič na stôl).")),
+                                  (T("Frézovať stôl"), self.on_face, ui.ORANGE,
+                                   T("Vyfrézuje rovinu na ploche po vrstvách (hliník: len kde je materiál podľa mapy).")),
+                                  (T("3D"), lambda: self.on_sim3d("face"), ui.SLATE, T("3D simulácia frézovania stola"))):
+            b = ui.FlatButton(pages["CNC"], lab, col, size=(-1, 34), bold=True)
+            b.SetToolTip(tip)
+            b.Bind(wx.EVT_BUTTON, lambda e, f=fn: f())
+            fr.Add(b, 0, wx.RIGHT, 6)
+        sizers["CNC"].Add(fr, 0, wx.LEFT | wx.RIGHT | wx.TOP, 10)
+        # CNC: plán operácií sprievodcu (poradie krokov, zapnuté/vypnuté)
+        b = ui.FlatButton(pages["CNC"], T("Plán operácií…"), ui.BLUE, size=(200, 34), bold=True)
+        b.SetToolTip(T("Poradie krokov sprievodcu obojstrannou DPS (vŕtanie, frézovanie, otočenie…). "
+                       "Krok vypneš odškrtnutím, poradie meníš šípkami."))
+        b.Bind(wx.EVT_BUTTON, lambda e: self.on_plan())
+        sizers["CNC"].Add(b, 0, wx.ALL, 10)
+        b = ui.FlatButton(pages["CNC"], T("Zmazať mapu výšok"), ui.SLATE, size=(200, 34))
+        b.SetToolTip(T("Zmaže uloženú mapu výšok z autolevelu (napr. zo starej dosky)."))
+        b.Bind(wx.EVT_BUTTON, lambda e: self.clear_mesh())
+        sizers["CNC"].Add(b, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
         wmin = 0
         for pg in self.pages:
             pg.FitInside()
@@ -748,6 +854,7 @@ class LaserDialog(wx.Dialog):
         r1 = wx.BoxSizer(wx.HORIZONTAL)
         for label, fn, ic in ((T("Prepočítať"), self.recompute, "calc"), (T("Uložiť G-kód…"), self.on_save, "save"),
                               (T("Náhľad výsledku"), self.on_result, "frame"),
+                              (T("3D simulácia"), lambda: self.on_sim3d("job"), None),
                               (T("Sprievodca obojstrannou DPS"), self.on_wizard, "corner")):
             b = ui.FlatButton(self, label, ui.SLATE, icon=ic)
             b.Bind(wx.EVT_BUTTON, lambda e, f=fn: f())
@@ -797,6 +904,7 @@ class LaserDialog(wx.Dialog):
 
         self.preview = Preview(self)
         self.preview.mesh_fn = self.mesh_preview
+        self.preview.mesh_info_fn = self.mesh_info
         right.Add(self.preview, 1, wx.EXPAND | wx.ALL, 6)
         self.info = wx.StaticText(self, label="")
         right.Add(self.info, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
@@ -814,6 +922,10 @@ class LaserDialog(wx.Dialog):
         r2.Add(self.port, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 3)
         b = ui.FlatButton(mp, "↻", ui.SLATE, size=(36, 34), icon="refresh")
         b.Bind(wx.EVT_BUTTON, lambda e: self.refresh_ports())
+        r2.Add(b, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 3)
+        b = ui.FlatButton(mp, T("Hľadať"), ui.SLATE, size=(76, 34))
+        b.SetToolTip(T("Nájde v miestnej sieti stroje GRBL / FluidNC (Wi-Fi, Telnet 23) a ručný ovládač CNC Pendant."))
+        b.Bind(wx.EVT_BUTTON, lambda e: self.on_discover())
         r2.Add(b, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 3)
         self.btn_conn = ui.FlatButton(mp, T("Pripojiť"), ui.BLUE, size=(140, 34), bold=True, icon="plug")
         self.btn_conn.Bind(wx.EVT_BUTTON, self.on_connect)
@@ -867,6 +979,20 @@ class LaserDialog(wx.Dialog):
             r0.Add(b, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 3)
             self.zero_btns[ax] = b
         side.Add(r0, 0, wx.BOTTOM, 4)
+        # posledná nula vo strojových súradniciach (voči koncovým spínačom) – obnova po poruche
+        r0b = wx.BoxSizer(wx.HORIZONTAL)
+        b = ui.FlatButton(mp, T("↺ Obnoviť nulu"), wx.Colour(210, 120, 30), size=(150, 32), bold=True)
+        b.SetToolTip(T("Po poruche: najprv Domov $H, potom toto tlačidlo nastaví pracovnú nulu presne tam, "
+                       "kde bola pri poslednom Štarte (G10 L2). Doska sa nesmie pohnúť."))
+        b.Bind(wx.EVT_BUTTON, lambda e: self.restore_zero())
+        r0b.Add(b, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 3)
+        self.zero_lbl = wx.StaticText(mp, label="")
+        f = self.zero_lbl.GetFont()
+        f.MakeBold()
+        self.zero_lbl.SetFont(f)
+        self.zero_lbl.SetForegroundColour(wx.Colour(210, 120, 30))
+        r0b.Add(self.zero_lbl, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 3)
+        side.Add(r0b, 0, wx.BOTTOM, 4)
         r3 = wx.BoxSizer(wx.HORIZONTAL)
         r3.Add(wx.StaticText(mp, label=T("Lúč %")), 0, wx.ALIGN_CENTER_VERTICAL | wx.ALL, 3)
         self.fire_pw = wx.SpinCtrlDouble(mp, min=0.1, max=100, inc=0.5, initial=float(self.s.get("fire_power", 1.0)),
@@ -961,7 +1087,7 @@ class LaserDialog(wx.Dialog):
         self.btn_fix.Bind(wx.EVT_BUTTON, lambda e: self.on_repair())
         r4b.Add(self.btn_fix, 0, wx.EXPAND)
         mb.Add(r4, 0, wx.ALL, 8)
-        self.gauge = wx.Gauge(mp, range=1000, size=(160, 8))
+        self.gauge = JobBar(mp)
         mb.Add(self.gauge, 0, wx.EXPAND | wx.ALL, 8)
         mp.SetSizer(mb)
         right.Add(mp, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 6)
@@ -999,6 +1125,8 @@ class LaserDialog(wx.Dialog):
                 w.Bind(wx.EVT_MOUSEWHEEL, lambda e, c=c: self._ctrl_wheel(e, c))
         wx.CallAfter(self.on_eraser)
         self.refresh_ports()
+        if not self.s.get("port"):
+            wx.CallLater(1200, self.on_discover, True)     # prvé spustenie: ešte žiadna adresa stroja
 
     def load_ctrls(self):
         for k, (c, typ) in self.ctrls.items():
@@ -1299,6 +1427,7 @@ class LaserDialog(wx.Dialog):
         if new == "cnc":
             self.nb.SetSelection(4)
         self.log(T("Stroj: %s (%s)") % (T("CNC gravírka") if new == "cnc" else T("Laser"), self.s["port"]))
+        self._show_zero()
         self.recompute()
 
     def on_ctrl(self, e=None):
@@ -1309,6 +1438,13 @@ class LaserDialog(wx.Dialog):
                                       self.ctrls["reg_on"][0],
                                       getattr(self, "origin_cur", None)):
                 self.update_modes(e.GetEventObject())
+            if "face_alu" in self.ctrls and e.GetEventObject() is self.ctrls["face_alu"][0]:
+                pre = gcode.FACE_ALU if self.ctrls["face_alu"][0].GetValue() else gcode.FACE_MDF
+                for k, v in pre.items():
+                    c, typ = self.ctrls[k]
+                    c.SetValue(typ(v))
+                self.log(T("Zarovnanie stola: predvoľba %s.") % (T("hliník") if self.ctrls["face_alu"][0].GetValue()
+                                                                 else T("obetná podložka")))
         t = getattr(self, "_auto", None)
         if t is not None and t.IsRunning():
             t.Restart(250)
@@ -1365,7 +1501,7 @@ class LaserDialog(wx.Dialog):
                     if self.s["layer"] == "F.Cu":
                         a_, b_ = gcode.reg_points(self.job.bounds, float(self.s["reg_gap"]))
                         self.s["reg_data"] = {"a": list(a_), "b": list(b_), "bounds": list(self.job.bounds)}
-                        self.job.holes = list(self.job.holes) + [(a_[0], a_[1], 1.0), (b_[0], b_[1], 1.0)]
+                        self.job.reg = [tuple(a_), tuple(b_)]   # náhľad + autolevel ich obchádza (vŕta ich vrták)
                     elif self.s.get("reg_data"):
                         for x_, y_ in gcode.reg_expected(self.s["reg_data"], self.job.bounds):
                             self.job.holes = list(self.job.holes) + [(x_, y_, 1.0)]
@@ -1395,10 +1531,9 @@ class LaserDialog(wx.Dialog):
         self.Layout()
         self.preview.job = self.job
         es = self.eff()
-        self.preview.holes = self.cnc and bool(es.get("cnc_drill_mark"))
+        self.preview.holes = self.cnc                  # diery sa v náhľade ukazujú vždy (CNC)
         self.preview.cnc_info = (T("CNC: %d drážok × %.2f mm, hĺbka %.2f mm, %d dier") % (
-            int(es["cnc_lines"]), es["cnc_tool_w"], es["cnc_depth"],
-            len(self.job.holes) if es.get("cnc_drill_mark") else 0)) if self.cnc else ""
+            int(es["cnc_lines"]), es["cnc_tool_w"], es["cnc_depth"], len(self.job.holes))) if self.cnc else ""
         self.preview.passes = (int(es["passes"]), int(es["outline_passes"]), bool(es["iso_mode"]),
                                int(es["edge_passes"]))
         self.preview.area = (self.s["area_x"], self.s["area_y"])
@@ -1412,6 +1547,11 @@ class LaserDialog(wx.Dialog):
         es = dict(self.s)
         if not self.cnc:
             return es
+        if self.s.get("reg_on") and not self.s.get("blank_on"):
+            # obojstranná DPS: doska o odstup vpravo hore, aby ľavá dolná ref. diera bola na nule (na stole)
+            g = float(self.s.get("reg_gap", 3.0))
+            es["offset_x"] = float(self.s["offset_x"]) + g
+            es["offset_y"] = float(self.s["offset_y"]) + g
         w = float(self.s["cnc_tool_w"])
         es.update(fill=False, iso_mode=True, iso_lines=max(0, int(self.s["cnc_lines"]) - 1),
                   iso_step=max(0.01, w * (1.0 - self.s["cnc_overlap"] / 100.0)), compensation=w / 2.0,
@@ -1502,6 +1642,203 @@ class LaserDialog(wx.Dialog):
         from . import sim
         sim.ResultDialog(self, self.job, self.lines, self.eff(), self.cnc).Show()
 
+    # ---------- zarovnanie pracovného stola ----------
+    def _face_area(self):
+        s = self.s
+        return (float(s["face_x"]), float(s["face_y"]), float(s["face_w"]), float(s["face_h"]))
+
+    def table_map(self):
+        """Mapa výšok hliníkového stola sondou (len vodivý povrch)."""
+        if not self.cnc or not self._idle():
+            return
+        self.read_ctrls()
+        s = self.s
+        if not s.get("face_alu"):
+            wx.MessageBox(T("Mapa sondou ide len na vodivom (hliníkovom) stole.\n"
+                          "Obetná podložka (MDF, PVC) sa zarovná bez mapy – najvyšší bod nájdi papierikom a nastav tam Z0."),
+                          "DPS Engraver", wx.ICON_INFORMATION, self)
+            return
+        wco = self.g.wco
+        if not wco or len(wco) < 3:
+            self.log(T("Pracovná nula zatiaľ neznáma (GRBL ju pošle do 1 s) – skús znova."))
+            return
+        x0, y0, w, h = self._face_area()
+        gs = max(2.0, float(s["face_grid"]))
+        nx, ny = max(2, int(math.ceil(w / gs)) + 1), max(2, int(math.ceil(h / gs)) + 1)
+        xs = [x0 + w * i / (nx - 1) for i in range(nx)]
+        ys = [y0 + h * j / (ny - 1) for j in range(ny)]
+        tz = float(s["travel_z"])
+        clear = max(float(s["al_clear"]), 2.0)
+        depth = max(float(s["al_depth"]), 2.0)
+        if wco[2] + clear > 0:
+            clear = max(0.3, -wco[2] - 0.1)
+        if wco[2] - depth < -tz:
+            depth = max(0.3, tz + wco[2] - 0.1)
+        if wx.MessageBox(T("Mapa stola: %d bodov na ploche %.0f × %.0f mm (od X %.0f Y %.0f).\n\n"
+                         "Nula X/Y = roh plochy, Z0 nastavené sondou na stole, krokosvorka na fréze, "
+                         "druhý vodič na hliníkovom stole?\n\nPresuny vo výške %.1f mm nad Z0 – na stole nesmie byť nič vyššie.")
+                         % (nx * ny, w, h, x0, y0, clear), "DPS Engraver", wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
+            return
+        pts = []
+        for j, yy in enumerate(ys):
+            row = [(i, j, xx, yy) for i, xx in enumerate(xs)]
+            pts += row if j % 2 == 0 else row[::-1]
+        g = ["G21 G90", "M5", "G0 Z%.3f" % clear]
+        for _i, _j, x, y in pts:
+            g += ["G0 X%.3f Y%.3f" % (x, y), "G38.2 Z%.3f F%.0f" % (-depth, float(s["al_feed"])), "G0 Z%.3f" % clear]
+        g += ["G0 X%.3f Y%.3f" % (x0, y0)]
+        self.g.probes = []
+        self._tm = (pts, xs, ys)
+        self.log(T("Mapa stola: sondujem %d bodov…") % len(pts))
+        self.g.stream(g, on_done=lambda ok: wx.CallAfter(self._tm_done, ok))
+
+    def _tm_done(self, ok):
+        pts, xs, ys = self._tm
+        pr = list(self.g.probes)
+        if not ok or len(pr) != len(pts):
+            self.log(T("Mapa stola zlyhala (%d z %d bodov). Pri alarme daj $X.") % (len(pr), len(pts)))
+            return
+        nx, ny = len(xs), len(ys)
+        z = [0.0] * (nx * ny)
+        p00 = None
+        for (i, j, _x, _y), p in zip(pts, pr):
+            z[j * nx + i] = p[2]
+            if i == 0 and j == 0:
+                p00 = p
+        m = {"nx": nx, "ny": ny, "x0": p00[0], "y0": p00[1],
+             "dx": (xs[-1] - xs[0]) / (nx - 1), "dy": (ys[-1] - ys[0]) / (ny - 1), "z": z,
+             "time": time.strftime("%d.%m.%Y %H:%M"), "area": list(self._face_area())}
+        self.s["face_map"] = m
+        settings.save(self.s, self.presets)
+        wz = self.g.wco[2] if self.g.wco and len(self.g.wco) > 2 else 0.0
+        hi, lo = max(z) - wz, min(z) - wz
+        self.log(T("Mapa stola: najvyšší bod %+.3f, najnižší %+.3f mm (voči Z0), rozdiel %.3f mm → "
+                   "celková hĺbka frézovania %.3f mm.") % (hi, lo, hi - lo, hi - lo + 0.02))
+
+    def _face_plan(self):
+        """(riadky G-kódu, top, bottom, surf) pre frézovanie stola, alebo None."""
+        self.read_ctrls()
+        s = self.s
+        area = self._face_area()
+        surf = None
+        if s.get("face_alu"):
+            m = s.get("face_map")
+            wco = self.g.wco if self.g.connected else None
+            if not m:
+                wx.MessageBox(T("Najprv urob Mapu stola (hliník), alebo vypni „Hliníkový stôl“ pre obetnú podložku."),
+                              "DPS Engraver", parent=self)
+                return None
+            if not wco or len(wco) < 3:
+                self.log(T("Pracovná nula zatiaľ neznáma (GRBL ju pošle do 1 s) – skús znova."))
+                return None
+            if [round(v, 1) for v in m.get("area", [])] != [round(v, 1) for v in area]:
+                if wx.MessageBox(T("Plocha sa od mapy stola zmenila. Pokračovať so starou mapou?\n"
+                                 "(Lepšie: urob Mapu stola znova.)"), "DPS Engraver",
+                                 wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
+                    return None
+            wx_, wy_, wz_ = wco[:3]
+
+            def surf(xs, y):
+                return gcode.mesh_z_vec(m, np.asarray(xs) + wx_, y + wy_) - wz_
+            zz = np.asarray(m["z"], dtype=float) - wz_
+            top, lo = float(zz.max()), float(zz.min())
+            tot = float(s["face_total"])
+            bottom = lo - 0.02 if tot <= 0 else top - tot
+        else:
+            tot = float(s["face_total"]) or 0.5
+            top, bottom = 0.0, -tot
+        return gcode.face_job(area, s, top, bottom, surf), top, bottom
+
+    def on_face(self):
+        if not self.cnc or not self._idle():
+            return
+        r = self._face_plan()
+        if not r:
+            return
+        lines, top, bottom = r
+        s = self.s
+        wz = self.g.wco[2] if self.g.wco and len(self.g.wco) > 2 else None
+        if wz is None:
+            self.log(T("Pracovná nula zatiaľ neznáma (GRBL ju pošle do 1 s) – skús znova."))
+            return
+        zs = top + max(1.0, float(s["cnc_safe_z"]))
+        if wz + zs > 0.0 or wz + bottom < -float(s["travel_z"]):
+            wx.MessageBox(T("Z0 nesedí so zdvihom Z (stroj Z %.2f…%.2f, dovolené -%.1f…0).\n\n"
+                          "Bezpečná výška nad meďou je mimo hornej polohy alebo hĺbka pod spodkom.\n"
+                          "Nastav Z0 sondou na medi alebo zníž bezpečnú výšku.") % (wz + bottom, wz + zs, float(s["travel_z"])),
+                          "DPS Engraver", wx.ICON_WARNING, self)
+            return
+        from . import sim3d
+        secs = sim3d.parse(lines, s)[2]
+        nlev = len(gcode.face_levels(top, bottom, s["face_doc"]))
+        if wx.MessageBox(T("FRÉZOVANIE STOLA – materiál sa odoberie NATRVALO.\n\n"
+                         "Plocha %.0f × %.0f mm, fréza Ø %.2f mm, %d vrstiev po %.2f mm (celkom %.3f mm),\n"
+                         "posuv %.0f mm/min, odhad času %s.\n\n"
+                         "• Ochranné okuliare – hliníkové triesky sú ostré a horúce.\n"
+                         "• Hliník: mazanie (lieh / WD-40), stroj nenechávaj bez dozoru.\n"
+                         "• Odpoj krokosvorku sondy, zo stola odstráň náradie a skrutky v ploche.\n"
+                         "• Nula X/Y = roh plochy, Z0 nastavené (hliník: sondou, podložka: v najvyššom bode).\n"
+                         "• Prvé vrstvy sleduj – pri zlom zvuku hneď STOP.\n\nSpustiť?")
+                         % (s["face_w"], s["face_h"], s["face_tool"], nlev, s["face_doc"], top - bottom,
+                            s["face_feed"], _hms(secs)),
+                         "DPS Engraver", wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
+            return
+        self.log(T("Frézovanie stola: %d vrstiev, %d riadkov G-kódu.") % (nlev, len(lines)))
+        self._job_run = True
+        self.preview.done_path = []
+        self.g.run_job(lines, on_done=self._job_done, use_file=bool(s.get("file_run", True)))
+
+    def on_sim3d(self, kind="job", dia=None):
+        """3D simulácia: kind = job (frézovanie aktuálnej strany), drill (diery, dia = len priemer), reg (ref. diery)."""
+        if not self.cnc:
+            wx.MessageBox(T("3D simulácia je len pre CNC."), "DPS Engraver", parent=self)
+            return
+        if kind == "face":
+            return self._sim3d_face()
+        self.recompute()
+        if not self.job:
+            return
+        es = self.eff()
+        depth = float(self.s["reg_depth"])
+        name = os.path.basename(self.name) if self.name else "DPS"
+        drill_d = None
+        if kind == "drill":
+            pts = [(x, y) for x, y, d in self.job.holes if dia is None or abs(round(d, 1) - dia) < 0.05]
+            ds = [d for _x, _y, d in self.job.holes if dia is None or abs(round(d, 1) - dia) < 0.05]
+            if not pts:
+                self.log(T("Žiadne diery na vŕtanie."))
+                return
+            lines = gcode.drill_job(pts, es, depth)
+            drill_d = dia if dia is not None else (min(ds) if ds else 1.0)
+            title = "%s – %s" % (name, T("Vŕtanie: %d dier (%s).") % (len(pts), (T("Ø %.1f mm") % dia) if dia else T("všetky")))
+        elif kind == "reg":
+            reg = self.s.get("reg_data")
+            if self.s["layer"] != "F.Cu" or not reg:
+                wx.MessageBox(T("Referenčné diery sa vŕtajú na strane F.Cu (prvá strana)."), "DPS Engraver", parent=self)
+                return
+            lines = gcode.reg_drill(reg, es, depth)
+            drill_d = 1.0
+            title = "%s – %s" % (name, T("Referenčné diery"))
+        else:
+            if not self.lines:
+                return
+            lines = self.lines
+            title = "%s – %s" % (name, self.s["layer"])
+        from . import sim3d
+        sim3d.Sim3D(self, lines, es, self.job, title, drill_d).Show()
+
+    def _sim3d_face(self):
+        r = self._face_plan()
+        if not r:
+            return
+        lines, top, _bottom = r
+        x0, y0, w, h = self._face_area()
+        rr = float(self.s["face_tool"]) / 2.0
+        job = types.SimpleNamespace(bounds=(x0 - rr, y0 - rr, x0 + w + rr, y0 + h + rr), blank=None)
+        from . import sim3d
+        sim3d.Sim3D(self, lines, self.eff(), job, T("Frézovanie stola"), float(self.s["face_tool"]), zshift=top,
+                     surface="alu" if self.s.get("face_alu") else "mdf").Show()
+
     def on_preset(self, _):
         p = self.presets.get(self.preset.GetStringSelection(), {})
         self.read_ctrls()
@@ -1545,6 +1882,58 @@ class LaserDialog(wx.Dialog):
             items.insert(0, self.s["port"])
         self.port.Set(items)
         self.port.SetValue(cur)
+
+    def on_discover(self, first=False):
+        """Hľadanie zariadení v sieti: stroj → pole Port, ovládač → nastavenie pendant."""
+        if first and wx.MessageBox(T("Doplnok ešte nemá adresu stroja.\n\nHľadať v miestnej sieti stroje "
+                                     "(GRBL / FluidNC cez Wi-Fi) a ručný ovládač?\n\nStroj na USB vyber v zozname portov."),
+                                   "DPS Engraver", wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
+            return
+        if self.g.running:
+            return
+        skip = set()
+        if self.g.connected and self.g.host:
+            skip.add(self.s.get("port", ""))
+        if getattr(self.pend, "up", False) and self.s.get("pendant"):
+            skip.add(self.s["pendant"])
+        res = []
+        th = threading.Thread(target=lambda: res.append(grbl_mod.discover(skip)), daemon=True)
+        th.start()
+        dlg = wx.ProgressDialog("DPS Engraver", T("Hľadám zariadenia v sieti…"), parent=self,
+                                style=wx.PD_APP_MODAL | wx.PD_AUTO_HIDE)
+        while th.is_alive():
+            dlg.Pulse()
+            wx.MilliSleep(100)
+            wx.Yield()
+        dlg.Destroy()
+        found = res[0] if res else []
+        names = {"fluidnc": "FluidNC (CNC)", "grbl": T("GRBL (laser / CNC)"), "pendant": T("ovládač CNC Pendant")}
+        items = ["%s – %s (%s)" % (a, names.get(k, k), d) for a, k, d in found]
+        items += ["%s – %s" % (a, T("už pripojené")) for a in sorted(skip) if a]
+        if not found:
+            wx.MessageBox(T("V sieti sa nenašlo žiadne zariadenie.\n\nZadaj adresu ručne (napr. 192.168.0.50:23) "
+                          "alebo vyber COM port (USB). Stroj aj počítač musia byť v rovnakej sieti."),
+                          "DPS Engraver", wx.ICON_INFORMATION, self)
+            return
+        dlg = wx.MultiChoiceDialog(self, T("Vyber stroj (pole Port) a prípadne ovládač:"), T("Nájdené zariadenia"),
+                                   items)
+        dlg.SetSelections([i for i, (_a, k, _d) in enumerate(found) if k == "pendant"][:1] +
+                          [i for i, (_a, k, _d) in enumerate(found) if k != "pendant"][:1])
+        if dlg.ShowModal() != wx.ID_OK:
+            dlg.Destroy()
+            return
+        sel = [found[i] for i in dlg.GetSelections() if i < len(found)]
+        dlg.Destroy()
+        mach = [a for a, k, _d in sel if k != "pendant"]
+        pend = [a for a, k, _d in sel if k == "pendant"]
+        if mach:
+            self.port.SetValue(mach[0])
+            self.s["port"] = mach[0]
+            self.log(T("Stroj: %s") % mach[0])
+        if pend:
+            self.s["pendant"] = pend[0]
+            self.log(T("Ovládač: %s") % pend[0])
+        settings.save(self.s, self.presets)
 
     def on_connect(self, _):
         if self.g.connected:
@@ -1663,6 +2052,84 @@ class LaserDialog(wx.Dialog):
         if self.s.get("origin_current") and ("X" in axes or "Y" in axes):
             self.log(T("Pozor: pri „Roh dosky = poloha hlavy“ sa X/Y nula pred Rámom a Štartom nastaví znova na hlavu."))
 
+    # ---------- posledná nula (obnova po poruche) ----------
+    def _mkey(self):
+        return "cnc" if self.cnc else "laser"
+
+    def _save_zero(self):
+        """Uloží pracovnú nulu G54 vo strojových súradniciach (WCO) – voči koncovým spínačom."""
+        self._zero_saved = True
+        w = tuple(self.g.wco) + (0.0,) * 3
+        al = self._align()
+        z = {"x": round(w[0], 3), "y": round(w[1], 3), "z": round(w[2], 3) if self.cnc else None,
+             "ang": al["ang"] if al else 0.0, "time": time.strftime("%d.%m. %H:%M"),
+             "name": self.name, "layer": self.s["layer"]}
+        lz = dict(self.s.get("last_zero") or {})
+        lz[self._mkey()] = z
+        self.s["last_zero"] = lz
+        try:
+            settings.save(self.s, self.presets)
+        except Exception:
+            pass
+        self.log(T("Nula uložená (stroj): %s") % self._zero_text(z))
+        self._show_zero()
+
+    def _zero_text(self, z):
+        t = "X %.3f  Y %.3f" % (z["x"], z["y"])
+        if z.get("z") is not None:
+            t += "  Z %.3f" % z["z"]
+        return t
+
+    def _show_zero(self):
+        z = (self.s.get("last_zero") or {}).get(self._mkey())
+        if not hasattr(self, "zero_lbl"):
+            return
+        self.zero_lbl.SetLabel(T("Nula (stroj): %s · %s %s") % (self._zero_text(z), z.get("layer", ""), z.get("time", ""))
+                               if z else T("Nula (stroj): zatiaľ neuložená"))
+        self.zero_lbl.GetParent().Layout()
+
+    def restore_zero(self, pendant=False):
+        """Po poruche a Home $H: nastaví G54 na uloženú nulu (G10 L2) – presne podľa koncových spínačov.
+        Z ovládača (pendant) len X/Y bez otázok – potvrdené na ovládači, Z0 potom sondou."""
+        if not self._idle():
+            return
+        z = (self.s.get("last_zero") or {}).get(self._mkey())
+        if not z:
+            wx.MessageBox(T("Zatiaľ nie je uložená žiadna nula (ukladá sa pri Štarte)."), "DPS Engraver", parent=self)
+            return
+        if pendant:
+            self.g.send_line("G10 L2 P1 X%.3f Y%.3f" % (z["x"], z["y"]))
+            self.log(T("Nula obnovená: %s") % "X Y")
+            if self.s.get("origin_current"):
+                self.origin_cur.SetValue(False)
+                self.s["origin_current"] = False
+                self.log(T("„Roh dosky = poloha hlavy“ vypnuté – Štart použije obnovenú nulu."))
+            return
+        q = T("Obnoviť pracovnú nulu z %s (%s, %s)?\n\n%s\n\nNajprv musí byť urobené Domov $H a doska sa nesmie pohnúť.") % (
+            z.get("time", ""), z.get("name", ""), z.get("layer", ""), self._zero_text(z))
+        axes = "X Y"
+        if self.cnc and z.get("z") is not None:
+            r = wx.MessageBox(q + T("\n\nÁno = X, Y aj Z (len keď je vo vretene ten istý nástroj, nevyťahovaný).\n"
+                                    "Nie = len X, Y (Z0 potom nastav Sondou Z)."), "DPS Engraver",
+                              wx.YES_NO | wx.CANCEL | wx.ICON_QUESTION, self)
+            if r == wx.CANCEL:
+                return
+            if r == wx.YES:
+                axes = "X Y Z"
+        elif wx.MessageBox(q, "DPS Engraver", wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
+            return
+        cmd = "G10 L2 P1 X%.3f Y%.3f" % (z["x"], z["y"])
+        if "Z" in axes:
+            cmd += " Z%.3f" % z["z"]
+        self.g.send_line(cmd)
+        self.log(T("Nula obnovená: %s") % axes)
+        if self.s.get("origin_current"):
+            self.origin_cur.SetValue(False)    # inak by Štart nastavil X/Y nulu znova na hlavu
+            self.s["origin_current"] = False
+            self.log(T("„Roh dosky = poloha hlavy“ vypnuté – Štart použije obnovenú nulu."))
+        if abs(z.get("ang") or 0.0) > 1e-9:
+            self.log(T("Strana B bola natočená – zarovnanie podľa ref. dier ostáva uložené (Bod 1 / Bod 2)."))
+
     # ---------- autolevel ----------
     def autolevel(self):
         if not self.cnc or not self._idle():
@@ -1684,42 +2151,114 @@ class LaserDialog(wx.Dialog):
         if wco[2] - depth < -tz:
             depth = max(0.2, tz + wco[2] - 0.1)
         pts, xs, ys = gcode.mesh_points(self.job.bounds, int(s["al_nx"]), int(s["al_ny"]), float(s["al_margin"]))
+        # body mimo dier (doska môže byť už navŕtaná) a v rámci dosky; bod bez voľného miesta sa dopočíta
+        avoid = self._avoid()
+        bx0, by0, bx1, by1 = self.job.bounds
+        inside = (bx0 + 0.3, by0 + 0.3, bx1 - 0.3, by1 - 0.3)
+        probe = []                              # (i, j, x, y, posun_x, posun_y)
+        moved = skipped = 0
+        for i, j, x, y in pts:
+            q = gcode.free_point(x, y, avoid, 0.5, inside) if avoid else (x, y)
+            if q is None:
+                skipped += 1
+                continue
+            if q != (x, y):
+                moved += 1
+            probe.append((i, j, q[0], q[1], q[0] - x, q[1] - y))
+        if not probe:
+            self.log(T("Autolevel: žiadny bod mimo dier."))
+            return
+        if moved or skipped:
+            self.log(T("Autolevel: %d bodov posunutých mimo dier, %d dopočítaných zo susedov.") % (moved, skipped))
         if wx.MessageBox(T("Autolevel: %d bodov na ploche DPS %.1f × %.1f mm.\n\n"
                          "X/Y nula = ľavý dolný roh DPS, Z0 nastavené sondou, krokosvorka pripnutá na frézu?")
                          % (len(pts), self.job.bounds[2] - self.job.bounds[0], self.job.bounds[3] - self.job.bounds[1]),
                          "DPS Engraver", wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
             return
         g = ["G21 G90", "M5", "G0 Z%.3f" % clear]
-        for _i, _j, x, y in pts:
+        for _i, _j, x, y, _sx, _sy in probe:
             g += ["G0 X%.3f Y%.3f" % (x, y), "G38.2 Z%.3f F%.0f" % (-depth, feed), "G0 Z%.3f" % clear]
         g += ["G0 X0 Y0"]
         self.g.probes = []
-        self._al = (pts, xs, ys, tuple(wco))
+        al = self._align()
+        self._al = (probe, xs, ys, tuple(wco), al["ang"] if al else 0.0)
         self.log(T("Autolevel: sondujem %d bodov…") % len(pts))
         self.g.stream(self._zero_prefix() + self._rot(g), on_done=lambda ok: wx.CallAfter(self._al_done, ok))
 
     def _al_done(self, ok):
-        pts, xs, ys, wco = self._al
+        probe, xs, ys, wco, ang = self._al
         pr = list(self.g.probes)
-        if not ok or len(pr) != len(pts):
-            self.log(T("Autolevel zlyhal (%d z %d bodov) – mapa sa neuložila. Pri alarme daj $X.") % (len(pr), len(pts)))
+        if not ok or len(pr) != len(probe):
+            self.log(T("Autolevel zlyhal (%d z %d bodov) – mapa sa neuložila. Pri alarme daj $X.") % (len(pr), len(probe)))
             return
         nx, ny = len(xs), len(ys)
-        z = [0.0] * (nx * ny)
-        at = {}
-        for (i, j, _x, _y), p in zip(pts, pr):
-            z[j * nx + i] = p[2]
-            at[(i, j)] = p
-        # mriežka zo skutočných strojových polôh sondy (platí aj po zarovnaní strany B)
-        p00 = at[(0, 0)]
+        z = [None] * (nx * ny)
+        c, s_ = math.cos(ang), math.sin(ang)
+
+        def rot(vx, vy):                        # vektor z úlohy do stroja (strana B je natočená)
+            return c * vx - s_ * vy, s_ * vx + c * vy
+        # strojová poloha uzla (0, 0) zo skutočného dotyku: odpočítať posun mimo diery a vzdialenosť uzla
+        i0, j0, _x, _y, sx, sy = probe[0]
+        p = pr[0]
+        a1 = rot(sx, sy)
+        a2 = rot(xs[i0] - xs[0], ys[j0] - ys[0])
+        p00 = (p[0] - a1[0] - a2[0], p[1] - a1[1] - a2[1])
+        for (i, j, _x, _y, _sx, _sy), p in zip(probe, pr):
+            z[j * nx + i] = p[2]               # malý posun (≤ 3 mm) mimo diery – výška sa takmer nemení
+        # uzly bez merania (v hustých dierach) = priemer meraných susedov
+        for _k in range(nx + ny):
+            miss = [k for k in range(nx * ny) if z[k] is None]
+            if not miss:
+                break
+            for k in miss:
+                i, j = k % nx, k // nx
+                nb = [z[jj * nx + ii] for ii, jj in ((i - 1, j), (i + 1, j), (i, j - 1), (i, j + 1),
+                                                       (i - 1, j - 1), (i + 1, j + 1), (i - 1, j + 1), (i + 1, j - 1))
+                      if 0 <= ii < nx and 0 <= jj < ny and z[jj * nx + ii] is not None]
+                if nb:
+                    z[k] = sum(nb) / len(nb)
+        if any(v is None for v in z):
+            self.log(T("Autolevel zlyhal (%d z %d bodov) – mapa sa neuložila. Pri alarme daj $X.") % (len(pr), nx * ny))
+            return
+        # mriežka v strojových súradniciach (os X/Y stroja; pri natočenej strane B ako doteraz približne)
+        stx = (xs[-1] - xs[0]) / max(1, nx - 1)
+        sty = (ys[-1] - ys[0]) / max(1, ny - 1)
         mesh = {"nx": nx, "ny": ny, "x0": p00[0], "y0": p00[1],
-                "dx": (at[(nx - 1, 0)][0] - p00[0]) / max(1, nx - 1) or 1.0,
-                "dy": (at[(0, ny - 1)][1] - p00[1]) / max(1, ny - 1) or 1.0,
+                "dx": rot(stx, 0.0)[0] or 1.0,
+                "dy": rot(0.0, sty)[1] or 1.0,
                 "z": z, "time": time.strftime("%d.%m.%Y %H:%M"), "board": self.name}
         self.s["al_mesh"] = mesh
         settings.save(self.s, self.presets)
         self.log(T("Autolevel hotový: %d×%d bodov, rozdiel výšok %.3f mm (min %.3f, max %.3f). Mapa uložená.")
                  % (nx, ny, max(z) - min(z), min(z) - wco[2], max(z) - wco[2]))
+        self.preview.Refresh()
+
+    def _mesh_stale(self, m):
+        """Mapa výšok je z inej dosky ako je otvorená?"""
+        def norm(p):
+            return os.path.normcase(os.path.normpath(p)) if p else ""
+        return bool(m) and norm(m.get("board", "")) != norm(self.name or "")
+
+    def mesh_info(self):
+        """(stará mapa?, popis) pre náhľad."""
+        m = self.s.get("al_mesh")
+        if not m:
+            return False, ""
+        b = os.path.basename(m.get("board", "") or "?")
+        if self._mesh_stale(m):
+            return True, T("STARÁ mapa výšok – iná doska (%s, %s). Urob nový Autolevel alebo ju zmaž.") % (b, m.get("time", "?"))
+        return False, T("Mapa výšok: %s · %s") % (m.get("time", "?"), b)
+
+    def clear_mesh(self):
+        if not self.s.get("al_mesh"):
+            self.log(T("Mapa výšok neexistuje."))
+            return
+        if wx.MessageBox(T("Zmazať uloženú mapu výšok (autolevel)?"), "DPS Engraver",
+                         wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
+            return
+        self.s["al_mesh"] = None
+        settings.save(self.s, self.presets)
+        self.log(T("Mapa výšok zmazaná."))
         self.preview.Refresh()
 
     def mesh_preview(self):
@@ -1745,6 +2284,12 @@ class LaserDialog(wx.Dialog):
                              "DPS Engraver", wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
                 return None
             return lines
+        if self._mesh_stale(m):
+            if wx.MessageBox(T("Mapa výšok je z inej dosky (%s, %s).\n\nPoužiť ju aj tak?\n"
+                             "Nie = Štart sa zruší – urob nový Autolevel.")
+                             % (os.path.basename(m.get("board", "") or "?"), m.get("time", "?")),
+                             "DPS Engraver", wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
+                return None
         wco = list(self.g.wco or (0.0, 0.0, 0.0))
         al = self._align()
         if al:                                # strana B: nula X/Y = posun zo zarovnania
@@ -1787,6 +2332,14 @@ class LaserDialog(wx.Dialog):
                          "Nástroj bude pomaly klesať, kým sa nedotkne."), "DPS Engraver",
                          wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
             return
+        jp = self._job_xy()
+        # kontrola len keď už sú diery vyvŕtané (strana B, alebo F po vŕtaní) – inak sa netreba vyhýbať
+        if jp is not None and (self.s["layer"] == "B.Cu" or getattr(self, "_drilled", False)):
+            for hx, hy, hr in self._avoid():
+                if (jp[0] - hx) ** 2 + (jp[1] - hy) ** 2 <= (hr + 0.5) ** 2:
+                    wx.MessageBox(T("Nástroj je nad dierou (X %.2f Y %.2f) – sonda by nenašla meď.\n"
+                                  "Posuň ho kúsok vedľa na meď.") % (hx, hy), "DPS Engraver", wx.ICON_WARNING, self)
+                    return
         h = float(self.s.get("cnc_probe_h", 0.0))
         mz = self.mpos_z()
         if mz is None:
@@ -1953,6 +2506,9 @@ class LaserDialog(wx.Dialog):
         if self.job.blank:                      # aj rám kusu musí byť v dráhe
             x0, y0 = min(x0, 0.0), min(y0, 0.0)
             x1, y1 = max(x1, self.job.blank[2]), max(y1, self.job.blank[3])
+        if self.cnc and self.s.get("reg_on"):   # ref. diery sú o odstup mimo dosky (F aj B)
+            g = float(self.s.get("reg_gap", 3.0))
+            x0, y0, x1, y1 = x0 - g, y0 - g, x1 + g, y1 + g
         if self.s.get("corner_marks"):          # značky L sú mimo dosky
             m = self.s["mark_gap"]
             x0, y0, x1, y1 = x0 - m, y0 - m, x1 + m, y1 + m
@@ -2010,6 +2566,73 @@ class LaserDialog(wx.Dialog):
         self.g.stream(self._zero_prefix() + gcode.reg_drill(reg, self.eff(), depth),
                       on_done=lambda ok: wx.CallAfter(self.log, T("Referenčné diery hotové.") if ok else T("Prerušené.")))
 
+    def on_plan(self):
+        from . import wizard
+        if wizard.edit_plan(self):
+            w = getattr(self, "_wiz", None)
+            try:
+                if w:
+                    w.rebuild()
+            except RuntimeError:
+                pass
+
+    def _avoid(self):
+        """Diery, ktorým sa sonda vyhne: [(x, y, polomer)] v súradniciach úlohy (aj ref. diery)."""
+        if not self.job:
+            return []
+        out = [(x, y, d / 2.0) for x, y, d in self.job.holes]
+        out += [(x, y, 0.5) for x, y in getattr(self.job, "reg", [])]
+        return out
+
+    def _job_xy(self):
+        """Poloha hlavy v súradniciach úlohy, alebo None keď sa nedá určiť (strana B pred zarovnaním)."""
+        m = self.mpos_xy()
+        if m is None or not self.g.wco:
+            return None
+        al = self._align()
+        if al:                                   # strana B: stroj = R·úloha + t
+            dx, dy = m[0] - al["t"][0], m[1] - al["t"][1]
+            c, s_ = math.cos(-al["ang"]), math.sin(-al["ang"])
+            return c * dx - s_ * dy, s_ * dx + c * dy
+        if self.cnc and self.s.get("reg_on") and self.s["layer"] == "B.Cu":
+            return None
+        return m[0] - self.g.wco[0], m[1] - self.g.wco[1]
+
+    def drill_holes(self, dia=None):
+        """Vŕta diery súčiastok (všetky, alebo len priemer dia) vrtákom skrz – hĺbka reg_depth."""
+        if not self.cnc or not self._idle():
+            return
+        self.recompute()
+        if not self.job:
+            return
+        if self.s.get("reg_on") and self.s["layer"] != "F.Cu":
+            wx.MessageBox(T("Diery sa vŕtajú na strane F.Cu (prvá strana), skrz celú dosku."), "DPS Engraver", parent=self)
+            return
+        pts = [(x, y) for x, y, d in self.job.holes if dia is None or abs(round(d, 1) - dia) < 0.05]
+        if not pts:
+            self.log(T("Žiadne diery na vŕtanie."))
+            return
+        depth = float(self.s["reg_depth"])
+        wz = self.g.wco[2] if self.g.wco and len(self.g.wco) > 2 else None
+        if wz is None:
+            self.log(T("Pracovná nula zatiaľ neznáma (GRBL ju pošle do 1 s) – skús znova."))
+            return
+        if wz - depth < -float(self.s["travel_z"]):
+            wx.MessageBox(T("Hĺbka %.1f mm sa nezmestí do zdvihu Z – Z0 je príliš nízko.") % depth,
+                          "DPS Engraver", wx.ICON_WARNING, self)
+            return
+        what = (T("Ø %.1f mm") % dia) if dia is not None else T("všetky")
+        if wx.MessageBox(T("Vŕtať %d dier (%s) hĺbky %.1f mm?\n\nVrták upnutý, Z0 sondou na medi, "
+                         "pod kusom obetná podložka, krokosvorka odpojená.") % (len(pts), what, depth), "DPS Engraver",
+                         wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
+            return
+        lines = self._zero_prefix() + gcode.drill_job(pts, self.eff(), depth)
+        self.log(T("Vŕtanie: %d dier (%s).") % (len(pts), what))
+        self._drilled = True
+        self._job_run = True
+        self.preview.done_path = []
+        self.g.run_job(lines, on_done=self._job_done, use_file=bool(self.s.get("file_run", True)))
+
     def reg_point(self, n):
         if not self.cnc or not self._idle():
             return
@@ -2053,15 +2676,27 @@ class LaserDialog(wx.Dialog):
         if run is None:
             return
         self.log(T("Štart – %d riadkov") % len(run))
+        self._zero_saved = False             # nula sa uloží, keď stroj začne (G10 z úvodu už platí)
+        self._run_t = None
         self.preview.done_path = []
         self.preview.done_w = float(self.s["cnc_tool_w"])
         self._was_cut = False
         self._job_run = True
 
-        def done(ok):
-            self._job_run = False
+        self.g.run_job(self._zero_prefix() + run, on_done=self._job_done, use_file=bool(self.s.get("file_run", True)))
+
+    def _job_done(self, ok):
+        """Koniec úlohy (volá vlákno grbl). ok None = spojenie stratené, stroj ide ďalej zo súboru."""
+        self._job_run = False
+        if ok is not None:
             wx.CallAfter(self.log, "Hotovo." if ok else T("Prerušené."))
-        self.g.stream(self._zero_prefix() + run, on_done=done)
+
+    def _on_adopt(self):
+        """Po pripojení stroj ešte beží zo súboru (napr. po výpadku WiFi) – znova sledovať priebeh."""
+        self._job_run = True
+        self._was_cut = False
+        wx.CallAfter(self.log, T("Stroj beží zo súboru – priebeh sa znova sleduje."))
+        return self._job_done
 
     def on_repair(self):
         """Prefrézuje / prepáli len dráhy okolo vybranej plôšky."""
@@ -2219,6 +2854,13 @@ class LaserDialog(wx.Dialog):
             c_, s_ = math.cos(-al["ang"]), math.sin(-al["ang"])
             px, py = self.preview.pos
             self.preview.pos = (c_ * px - s_ * py, s_ * px + c_ * py)
+        if getattr(self, "_job_run", False) and not getattr(self, "_zero_saved", True) \
+                and self.g.state.startswith("Run"):
+            # WCO až z hlásenia po rozbehu úlohy (úvodné G10 už platí; GRBL ho po zmene pošle znova)
+            if not getattr(self, "_run_t", None):
+                self._run_t = time.time()
+            elif getattr(self.g, "wco_t", 0) > self._run_t and self.g.wco:
+                self._save_zero()
         # CNC: čo už je vyfrézované – poloha nástroja počas úlohy, keď je pod polovicou bezpečnej výšky
         if self.cnc and getattr(self, "_job_run", False) and self.g.state.startswith(("Run", "Hold")):
             wz = self.status.wpos[2]
@@ -2289,14 +2931,46 @@ class LaserDialog(wx.Dialog):
             if msg != getattr(self, "_pend_err", None):     # každú chybu zapíš len raz
                 self._pend_err = msg
                 self.log(msg)
-        done, total = self.g.progress
-        self.gauge.SetValue(int(1000 * done / total) if total and self.g.running else 0)
+        self._progress_tick()
         if not self.g.connected and self.btn_conn.GetLabel() != T("Pripojiť"):
             self.btn_conn.icon = "plug"
             self.btn_conn.SetLabel(T("Pripojiť"))
             self.btn_conn.SetColour(ui.BLUE)
             self.status.set(T("Odpojené"), None, None, "", beam=None)
             self._beam = None
+
+    def _progress_tick(self):
+        """Ukazovateľ priebehu: %, uplynulý čas (bez páuz) a odhad do konca."""
+        g = self.g
+        now = time.monotonic()
+        last = getattr(self, "_pt_last", now)
+        self._pt_last = now
+        done, total = g.progress
+        if not (g.running and total):
+            if getattr(self, "_pt_run", False):
+                self._pt_run = False
+                fr = done / float(total) if total else getattr(self, "_pt_frac", 0.0)
+                fr = max(fr, getattr(self, "_pt_frac", 0.0))
+                if fr > 0.995:
+                    self.gauge.update(1.0, T("Hotovo – %s") % _hms(self._pt_el), True, False)
+                else:
+                    self.gauge.update(fr, T("Zastavené pri %d %% – %s") % (int(100 * fr), _hms(self._pt_el)), True, False)
+            return
+        if not getattr(self, "_pt_run", False):
+            self._pt_run, self._pt_el = True, 0.0
+        paused = bool(g.paused) or g.state.startswith("Hold")
+        if not paused:
+            self._pt_el += now - last
+        frac = done / float(total)
+        self._pt_frac = frac
+        el = self._pt_el
+        if paused:
+            txt = T("PAUZA – %d %% · %s") % (int(100 * frac), _hms(el))
+        elif frac > 0.02 and el > 5:
+            txt = T("%d %% · uplynulo %s · zostáva ~%s") % (int(100 * frac), _hms(el), _hms(el * (1 - frac) / frac))
+        else:
+            txt = T("%d %% · uplynulo %s · odhad času…") % (int(100 * frac), _hms(el))
+        self.gauge.update(frac, txt, True, paused)
 
     def on_close(self, evt):
         if self.g.running:

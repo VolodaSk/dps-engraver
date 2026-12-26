@@ -16,9 +16,11 @@ Doplnok -> ovládač (riadky, polia oddelené tabulátorom, len ASCII):
   WZ  i  n  názov  tlačidlo  text          (i = -1: sprievodca nie je otvorený; nový riadok v texte = "|")
   MSG text                                  (okno so správou na ovládači)
   LOG text                                  (posledný riadok logu)
+  ZR  x  y  z                               (posledná pracovná nula vo strojových súradniciach – obnova po poruche)
 Ovládač -> doplnok:
   JOG X 0.100 | JOGSTOP | HOME | UNLOCK | CONNECT | ZERO XY | PROBE | AUTOLEVEL | FRAME | START | PAUSE
   STOP (okamžite, soft reset) | HOLD (krátky STOP: pauza / pokračovať / odomknúť) | WIZ OPEN|PREV|NEXT|DO
+  ZREST (obnoviť poslednú nulu X/Y po HOME, bez otázok – potvrdené na ovládači)
 """
 import socket
 import threading
@@ -74,6 +76,7 @@ class Link:
                     s.settimeout(0.2)
                     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     self.sock, buf, self.last_wz, self.up = s, b"", None, True
+                    self.last_zr = None
                     wx.CallAfter(self.d.log, "Ovládač (pendant) pripojený: %s:%d" % addr)
                 except OSError:
                     time.sleep(3)
@@ -135,6 +138,11 @@ class Link:
         self.send("ST", st.split(":")[0], "%.3f" % wp[0], "%.3f" % wp[1], "%.3f" % wp[2],
                   "0", getattr(g, "pins", "") or "-", int(bool(g.running)), int(bool(g.paused)), pct,
                   int(bool(g.connected)))
+        z = (d.s.get("last_zero") or {}).get("cnc" if d.cnc else "laser")
+        zr = ("%.3f" % z["x"], "%.3f" % z["y"], "%.3f" % (z.get("z") or 0.0)) if z else None
+        if zr and zr != getattr(self, "last_zr", None):
+            self.last_zr = zr
+            self.send("ZR", *zr)
         wz = self._wizard()
         if wz != self.last_wz:
             self.last_wz = wz
@@ -144,7 +152,7 @@ class Link:
         w = getattr(self.d, "_wiz", None)
         try:
             if w and w.IsShown():
-                name, text, lab, _fn = w.steps[w.i]
+                name, text, lab = w.steps[w.i][:3]
                 return (str(w.i), str(len(w.steps)), name, lab or "", text)
         except RuntimeError:
             pass
@@ -192,7 +200,7 @@ def _do(d, a):
         if not g.connected:
             d.on_connect(None)
         return
-    if c in ("HOME", "JOG", "UNLOCK", "ZERO", "PROBE", "AUTOLEVEL", "FRAME", "START") and not g.connected:
+    if c in ("HOME", "JOG", "UNLOCK", "ZERO", "PROBE", "AUTOLEVEL", "FRAME", "START", "ZREST") and not g.connected:
         d.on_connect(None)
         if not g.connected:
             return
@@ -227,6 +235,8 @@ def _do(d, a):
         d.zero_axes(a[1].upper() if len(a) > 1 else "XY")
     elif c == "PROBE":
         d.probe_z()
+    elif c == "ZREST":
+        d.restore_zero(pendant=True)
     elif c == "AUTOLEVEL":
         d.autolevel()
     elif c == "FRAME":

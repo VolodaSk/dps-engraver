@@ -32,6 +32,7 @@ class Job:
         self.bounds = (0.0, 0.0, 0.0, 0.0)  # xmin, ymin, xmax, ymax dosky
         self.cut = []         # CNC výrez obrysu: [(krúžok (N, 2) uzavretý, [(s0, s1) úseky môstikov po dĺžke]), ...]
         self.holes = []       # všetky otvory (x, y, priemer) v súradniciach úlohy (CNC: naznačenie dier)
+        self.reg = []         # CNC strana F: referenčné diery [(x, y), (x, y)] – vŕtajú sa ako prvé
 
 
 def _edges(rings):
