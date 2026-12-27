@@ -57,7 +57,7 @@ ERRORS = {
 
 
 def ports():
-    return [(p.device, p.description) for p in list_ports.comports()]
+    return [(p.device, p.description) for p in list_ports.grep('USB Serial' if sys.platform == "darwin" else '.')]
 
 
 PENDANT_PORT = 8023
