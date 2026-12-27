@@ -157,7 +157,7 @@ def discover(skip=(), timeout=0.4):
 
 def is_network(port):
     p = port.strip().lower()
-    return p.startswith("socket://") or (not p.startswith("com") and ("." in p or ":" in p))
+    return p.startswith("socket://") or (not (p.startswith("com") or p.startswith("/dev/")) and ("." in p or ":" in p))
 
 
 _SAFE = re.compile(r"^G0\s*Z(-?[\d.]+)$", re.I)
